@@ -437,3 +437,41 @@ test('a new notebook file made by hand is read in', async ($, on) => {
   expect(text).toContain('Recipes · ')
   await pane.unmount()
 })
+
+test('an empty pane welcomes with every feature, restores an old backup, and adds examples', async ($, on) => {
+  engine(on)
+  // A backup left by the mod under its old name.
+  files['/Users/demo/Documents/Claude Notes/Backups/notes-2026-12-08-0215-auto.json'] = JSON.stringify({
+    format: 'chat-notes-backup',
+    version: 1,
+    notebooks: ['Inbox'],
+    notes: [{ id: 'old-1', text: 'from before the rename', at: '2026-12-07T10:00:00.000Z' }],
+  })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const welcome = await shownText(pane)
+  for (const part of ['Welcome to Clipnote', 'Found a backup with 1 note', 'Save from any chat', 'Organize', 'Claude helps', 'Back to the source', 'Your files', 'Commands and keys']) {
+    expect(welcome).toContain(part)
+  }
+  expect(await keys(pane)).toEqual(expect.arrayContaining(['restore-found', 'guide-new', 'guide-examples', 'guide-folder']))
+
+  await pane.press({ key: 'restore-found' })
+  expect(await shownText(pane)).toContain('from before the rename')
+  expect(await shownText(pane)).not.toContain('Welcome to Clipnote')
+
+  // With notes, the guide opens from the header and closes again.
+  await pane.press({ key: 'guide' })
+  expect(await shownText(pane)).toContain('What Clipnote can do')
+  await pane.press({ key: 'guide-examples' })
+  expect(await shownText(pane)).toContain('Release checklist')
+  expect(await keys(pane)).toContain('guide-examples-off')
+  await pane.press({ key: 'guide-examples-off' })
+  expect(await shownText(pane)).not.toContain('Release checklist')
+  await pane.press({ key: 'guide-close' })
+  expect(await shownText(pane)).not.toContain('What Clipnote can do')
+
+  await pane.press({ key: 'guide' })
+  await pane.press({ key: 'guide-folder' })
+  expect(ran).toContain('open /Users/demo/Documents/Clipnote')
+  await pane.unmount()
+})

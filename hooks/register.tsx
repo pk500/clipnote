@@ -15,6 +15,8 @@ const STORE_NOTEBOOKS = 'notebooks' // $.store: notebook names, in order
 const STORE_LAST_BACKUP = 'lastBackup' // $.store: ISO time of the last automatic backup
 const STORE_SYNC_LOCK = 'syncLock' // $.store: ms time a session started reading the files
 const MD_DIR = 'Documents/Clipnote' // under the home folder
+const LEGACY_MD_DIR = 'Documents/Claude Notes' // where the mod kept its files when it was called chat-notes
+const EXAMPLE_TAG = 'example'
 const DEFAULT_NOTEBOOKS = ['Inbox', 'Work', 'Ideas', 'Learning']
 const INBOX = 'Inbox'
 const NEW_NOTEBOOK = '__new__'
@@ -44,6 +46,7 @@ const busyRef = { plugin: 'clipnote', key: 'busy' } as const
 const confirmRef = { plugin: 'clipnote', key: 'confirmClear' } as const
 const askRef = { plugin: 'clipnote', key: 'ask' } as const
 const toolsRef = { plugin: 'clipnote', key: 'isToolsOpen' } as const
+const guideRef = { plugin: 'clipnote', key: 'isGuideOpen' } as const
 
 const DEFAULT_VIEW: View = { notebook: '', scope: 'all', tag: '', query: '', project: '', color: '' }
 
@@ -642,14 +645,95 @@ async function autoBackup($: EngineInterface) {
   }
 }
 
-async function latestBackup($: EngineInterface) {
-  const dir = `${await mdDir($)}/Backups`
+async function newestJsonIn($: EngineInterface, dir: string) {
   try {
     const names = (await $.fs.list(dir)).filter(e => e.kind === 'file' && e.name.endsWith('.json')).map(e => e.name).sort()
     const last = names[names.length - 1]
     return last ? `${dir}/${last}` : undefined
   } catch {
     return undefined
+  }
+}
+
+/** The newest backup: Clipnote's own, else one left by the mod under its old name. */
+async function latestBackup($: EngineInterface) {
+  const home = (await $.env.get('HOME')) ?? '.'
+  return (await newestJsonIn($, `${home}/${MD_DIR}/Backups`)) ?? (await newestJsonIn($, `${home}/${LEGACY_MD_DIR}/Backups`))
+}
+
+/** The newest backup and how many notes it holds, for the welcome screen. */
+async function backupInfo($: EngineInterface) {
+  const path = await latestBackup($)
+  if (!path) return undefined
+  try {
+    const data = JSON.parse(await $.fs.read(path)) as { notes?: unknown }
+    const count = asNotes(data.notes).length
+    return count > 0 ? { path, count } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function restoreLatest($: EngineInterface) {
+  const path = await latestBackup($)
+  if (!path) {
+    $.ui.toast('No backup found yet')
+    return
+  }
+  try {
+    const { added, total } = await restore($, path)
+    $.ui.toast(added === 0 ? `Nothing to restore: all ${total} notes are here` : `Restored ${added} notes`)
+  } catch (err) {
+    $.ui.toast(`Restore failed: ${String(err)}`)
+  }
+}
+
+/** A few notes that show what a note can be: pinned, colored, code, tags, a link. */
+async function addExamples($: EngineInterface) {
+  const where_ = await where($)
+  const at = Date.now()
+  const stampAt = (minutesAgo: number) => new Date(at - minutesAgo * 60_000).toISOString()
+  const examples: Note[] = [
+    {
+      id: newId(), at: stampAt(1), kind: 'text', notebook: 'Work', pinned: true, color: 'yellow',
+      title: 'Release checklist',
+      text: `Flag on for 5% → watch errors for a day → 50% → 100%. Keep the old path a week.\n\n#deploy #${EXAMPLE_TAG}`,
+      comment: 'Pinned and colored: it stays on top. Try **⋯ More** on this card.',
+    },
+    {
+      id: newId(), at: stampAt(2), kind: 'code', notebook: 'Learning', color: 'blue',
+      title: 'Retry a charge safely',
+      text: '```ts\nawait stripe.charges.create(body, { idempotencyKey: `order-${order.id}` })\n```\n\n#stripe #' + EXAMPLE_TAG,
+    },
+    {
+      id: newId(), at: stampAt(3), kind: 'link', notebook: 'Ideas',
+      title: 'Partial indexes',
+      text: `[PostgreSQL: partial indexes](https://www.postgresql.org/docs/current/indexes-partial.html): index only the rows you query.\n\n#postgres #${EXAMPLE_TAG}`,
+    },
+    {
+      id: newId(), at: stampAt(4), kind: 'manual', notebook: 'Inbox',
+      title: 'How notes come back from files',
+      text: `Open the notebook files in the notes folder, edit a title or text, and it shows up here within 10 seconds. A new "## Heading" section becomes a new note.\n\n#${EXAMPLE_TAG}`,
+    },
+  ].map(n => ({ ...n, sessionId: where_.sessionId, ...(where_.cwd ? { cwd: where_.cwd } : {}) }) as Note)
+  await changeNotes($, list => [...list, ...examples])
+  $.ui.toast(`Added ${examples.length} example notes, tagged #${EXAMPLE_TAG}`)
+}
+
+async function removeExamples($: EngineInterface, list: Note[]) {
+  const ids = new Set(list.filter(n => tagsOf(n).includes(EXAMPLE_TAG)).map(n => n.id))
+  if (ids.size > 0) await deleteNotes($, ids, `${ids.size} example notes removed`)
+}
+
+async function openFolder($: EngineInterface) {
+  const dir = await mdDir($)
+  const { platform } = await $.session.info()
+  const argv = platform === 'macos' ? ['open', dir] : platform === 'windows' ? ['explorer', dir] : ['xdg-open', dir]
+  try {
+    const { exitCode } = await $.process.run(argv, { timeoutMs: 10_000 })
+    if (exitCode !== 0) $.ui.toast(`The folder appears with your first note: ${dir}`)
+  } catch {
+    $.ui.toast(`Notes folder: ${dir}`)
   }
 }
 
@@ -1235,6 +1319,11 @@ export const register: Register = on => {
     const { value: confirmClear = false } = await $.state.get(confirmRef)
     const { value: ask = null } = await $.state.get(askRef)
     const { value: isToolsOpen = false } = await $.state.get(toolsRef)
+    const { value: isGuideOpen = false } = await $.state.get(guideRef)
+    const isEmpty = list.length === 0
+    const showGuide = isEmpty || isGuideOpen
+    const found = isEmpty ? await backupInfo($) : undefined
+    const exampleCount = list.filter(n => tagsOf(n).includes(EXAMPLE_TAG)).length
     const here = await $.session.id()
     const now = new Date()
     const isFocused = e.props.isFocused
@@ -1266,6 +1355,11 @@ export const register: Register = on => {
           {list.length > 0 ? (
             <Button key="summarize" hotkey="s" onPress={() => summarize($, shown, view)} dimColor={shown.length === 0 || busy !== ''}>
               ✨ Summarize{filtered ? ` ${shown.length}` : ''}
+            </Button>
+          ) : null}
+          {list.length > 0 ? (
+            <Button key="guide" hotkey="g" dimColor={!isGuideOpen} onPress={() => $.state.set(guideRef, !isGuideOpen)}>
+              ❔ Guide
             </Button>
           ) : null}
         </Box>
@@ -1602,15 +1696,92 @@ export const register: Register = on => {
       else sections.push({ name, items: [n] })
     }
 
-    const emptyState =
-      list.length === 0 ? (
-        <Box flexDirection="column" marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderDimColor gap={1}>
-          <Text weight="semibold">Save anything from your chats</Text>
-          <Text dimColor>1. Select text in a reply, right-click → 📝 Add to notes</Text>
-          <Text dimColor>2. Right-click a reply → 💬 Save this whole reply; code → 🧩 Save snippet; a link → 🔗 Save link</Text>
-          <Text dimColor>3. Or type /note @Work #idea your text — or ask Claude to "save this to my notes"</Text>
+    const feature = (key: string, heading: string, lines: string[]) => (
+      <Box key={key} flexDirection="column" marginTop={1}>
+        <Text weight="semibold">{heading}</Text>
+        <Markdown key={`${key}-text`} text={lines.map(l => `- ${l}`).join('\n')} />
+      </Box>
+    )
+
+    const guide = showGuide ? (
+      <Box
+        flexDirection="column"
+        marginTop={1}
+        paddingX={1}
+        paddingY={1}
+        borderStyle="round"
+        {...(isEmpty ? { borderColor: 'claude' as const } : { borderDimColor: true })}
+      >
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+          <Text size="heading" weight="semibold">{isEmpty ? '👋 Welcome to Clipnote' : '❔ What Clipnote can do'}</Text>
+          {isEmpty ? null : (
+            <Button key="guide-close" plain dimColor onPress={() => $.state.set(guideRef, false)}>✕ Close</Button>
+          )}
         </Box>
-      ) : shown.length === 0 ? (
+        <Text dimColor>Save anything from your chats, keep it organized, and let Claude use it.</Text>
+        {found ? (
+          <Box
+            marginTop={1}
+            paddingX={1}
+            borderStyle="round"
+            borderColor="suggestion"
+            flexDirection="row"
+            justifyContent="space-between"
+            alignItems="center"
+            flexWrap="wrap"
+          >
+            <Text>💾 Found a backup with {found.count} note{found.count === 1 ? '' : 's'}</Text>
+            <Button key="restore-found" variant="primary" onPress={() => restoreLatest($)}>↺ Restore them</Button>
+          </Box>
+        ) : null}
+        <Box flexDirection="row" gap={1} flexWrap="wrap" marginTop={1}>
+          <Button key="guide-new" {...(found ? {} : { variant: 'primary' as const })} onPress={() => composeNew($, { kind: 'manual' })}>
+            ＋ Write a note
+          </Button>
+          {exampleCount === 0 ? (
+            <Button key="guide-examples" onPress={() => addExamples($)}>🧪 Add example notes</Button>
+          ) : (
+            <Button key="guide-examples-off" onPress={() => removeExamples($, list)}>🧹 Remove {exampleCount} example notes</Button>
+          )}
+          <Button key="guide-folder" onPress={() => openFolder($)}>📂 Open notes folder</Button>
+        </Box>
+        {feature('f-save', '📥 Save from any chat', [
+          'Select text → right-click → **📝 Add to notes**, or **✍️ Add to notes with comment…**',
+          'Right-click code → **🧩 Save code snippet** · a link → **🔗 Save link** · a reply → **💬 Save this whole reply**',
+          '`/note @Work ! ship the fix #billing`: `@` picks the notebook, `!` pins, `#` adds tags',
+          'Or just tell Claude: *save this to my notes*',
+        ])}
+        {feature('f-organize', '🗂 Organize', [
+          'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…** in the notebook filter)',
+          'Search titles, text, tags and projects; filter by notebook, this chat, project, color, pinned',
+          'Click a **#tag** on a card to see every note with it',
+          '**⋯ More** on a card: edit, 📌 pin, color, move, ✨ new title, delete (**Undo** brings it back)',
+        ])}
+        {feature('f-claude', '✨ Claude helps', [
+          'Long notes get a short title written by Claude',
+          '**✨ Summarize** turns the notes in view into one note with key points and to-dos',
+          '**🔎 Ask** a question and Claude answers from your notes only, naming the notes it used',
+          '**🧠 Remember in every chat**: Claude keeps that note in mind in new chats',
+          'Ask Claude about something you saved and it searches your notes',
+        ])}
+        {feature('f-open', '↗ Back to the source', [
+          '**↗ Open** scrolls to the message a note came from, or opens the chat it came from',
+          '**⧉ Copy** copies a note; **Use in prompt** (in ⋯ More) puts it in your prompt',
+        ])}
+        {feature('f-files', '📄 Your files', [
+          `Every notebook is a Markdown file in \`~/${MD_DIR}/\`: edit it in any editor and the changes come back here`,
+          '**⋯ Export, backup, sync** at the bottom: export to Obsidian / Notion, back up, restore',
+          'A backup is saved every day by itself',
+        ])}
+        {feature('f-keys', '⌨️ Commands and keys', [
+          '`/notes` open · `/note` add · `/notes-ask` ask · `/notes-export` · `/notes-backup` · `/notes-restore`',
+          'In this pane: **n** new · **a** ask · **s** summarize · **u** undo · **r** reset filters · **g** guide · **Esc** back to chat',
+        ])}
+      </Box>
+    ) : null
+
+    const emptyState =
+      list.length > 0 && shown.length === 0 ? (
         <Box marginTop={1}>
           <Text dimColor>No notes match these filters.</Text>
         </Box>
@@ -1636,22 +1807,7 @@ export const register: Register = on => {
         >
           💾 Back up now
         </Button>
-        <Button
-          key="restore"
-          onPress={async () => {
-            const path = await latestBackup($)
-            if (!path) {
-              $.ui.toast('No backup found yet')
-              return
-            }
-            try {
-              const { added, total } = await restore($, path)
-              $.ui.toast(added === 0 ? `Nothing to restore: all ${total} notes are here` : `Restored ${added} notes`)
-            } catch (err) {
-              $.ui.toast(`Restore failed: ${String(err)}`)
-            }
-          }}
-        >
+        <Button key="restore" onPress={() => restoreLatest($)}>
           ↺ Restore latest backup
         </Button>
         <Button
@@ -1691,7 +1847,7 @@ export const register: Register = on => {
           </Box>
           {tools}
           {isFocused ? (
-            <Text dimColor size="caption">Keys: n new · a ask · s summarize · u undo · r reset filters · Esc back to chat</Text>
+            <Text dimColor size="caption">Keys: n new · a ask · s summarize · u undo · r reset filters · g guide · Esc back to chat</Text>
           ) : null}
         </Box>
       ) : null
@@ -1704,6 +1860,7 @@ export const register: Register = on => {
         {undoBar}
         {askCard}
         {composerCard}
+        {guide}
         {emptyState}
         {sections.map(s => (
           <Box key={`section-${s.name}`} flexDirection="column" marginTop={1}>

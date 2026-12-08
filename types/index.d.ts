@@ -90,6 +90,8 @@ declare module 'claude-code' {
       ask: Ask | null
       /** The footer's ⋯ menu (export, backup, restore). */
       isToolsOpen: boolean
+      /** The feature guide, opened with ❔ Guide; always shown while there are no notes. */
+      isGuideOpen: boolean
     }
   }
 }

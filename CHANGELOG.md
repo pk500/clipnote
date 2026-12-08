@@ -2,6 +2,13 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+- Renamed to **Clipnote**; files now live in `~/Documents/Clipnote/`
+- Welcome screen and **❔ Guide** listing every feature, with one-click restore, example notes and Open notes folder
+- Restore finds backups saved under the old name
+- Fixed: Claude's `search_notes` and `add_note` tools returned a result the engine refused
+
 ## 1.0.0 — 2026-12-08
 
 First public release.
