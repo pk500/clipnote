@@ -28,7 +28,7 @@ First public release.
 - `search_notes` tool so Claude can look things up in your notes mid-chat
 
 ### Files
-- One Markdown file per notebook in `~/Documents/Claude Notes/`
+- One Markdown file per notebook in `~/Documents/Clipnote/`
 - Two-way sync: edits, new `## ` sections, deletions and moves in those files come back
 - Export one Markdown file per note with YAML front matter (Obsidian, Notion)
 - JSON backups (daily automatic, 14 kept) and restore

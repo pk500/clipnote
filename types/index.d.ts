@@ -74,7 +74,7 @@ export type Ask = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'chat-notes': {
+    'clipnote': {
       notes: Shaped<Note[]>
       notebooks: string[]
       view: View

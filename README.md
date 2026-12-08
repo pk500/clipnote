@@ -1,17 +1,17 @@
-# 📝 chat-notes
+# 📎 Clipnote
 
 **Notes for Claude Code.** Select anything in a chat, right-click, and it's saved: text, code, links or a whole reply. Notes live in a pane beside the chat, sorted into notebooks you can search, tag, color and pin. Claude can summarize them, answer questions from them, and keep the ones you choose in mind in every new chat. Every notebook is also a plain Markdown file you can edit in Obsidian, VS Code or any editor, and the edits come back.
 
 > A mod (hooks plugin) for Claude Code. The mods API is in early access, so behavior may change between Claude Code releases. Built and tested with Claude Code 2.1.335.
 
-<!-- Add a screenshot of the Notes pane here: ![The Notes pane](docs/screenshot.png) -->
+<!-- Add a screenshot of the Clipnote pane here: ![The Clipnote pane](docs/screenshot.png) -->
 
 ## Install
 
 At the prompt of a Claude Code session:
 
 ```
-/plugin install chat-notes --marketplace pk500/chat-notes
+/plugin install clipnote --marketplace pk500/clipnote
 ```
 
 Answer `y` to add the marketplace, then pick a scope (user scope makes it available in every session).
@@ -19,10 +19,10 @@ Answer `y` to add the marketplace, then pick a scope (user scope makes it availa
 From a shell:
 
 ```bash
-claude plugin install chat-notes --marketplace pk500/chat-notes
+claude plugin install clipnote --marketplace pk500/clipnote
 ```
 
-Then open the pane with `/notes`.
+Then open the Clipnote pane with `/notes`.
 
 ## Saving notes
 
@@ -51,7 +51,7 @@ The right-click menu is the desktop app's. In the terminal, use `/note`.
 - `!` pins it.
 - `#tags` anywhere in the text become tags.
 
-## The Notes pane
+## The Clipnote pane
 
 - **Cards**, grouped as Pinned, Today, Yesterday, This week and Earlier. Each card shows its notebook, project, age and whether it came from this chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
 - **Search** across titles, comments, text, tags and project names.
@@ -79,7 +79,7 @@ These calls count toward your Claude usage like any other request.
 
 ## Files
 
-Every notebook is written to `~/Documents/Claude Notes/<Notebook>.md`. Each note is a section:
+Every notebook is written to `~/Documents/Clipnote/<Notebook>.md`. Each note is a section:
 
 ```markdown
 <!-- note:mabc123-x7k2p9 -->
@@ -100,15 +100,15 @@ Build, test, tag the release, push the image.
 
 The `<!-- note:… -->` markers tie a section to its note: leave them in place. The italic meta line under each heading is rewritten by the mod, so edits to it are ignored.
 
-**Export.** `/notes-export`, or **⤓ Export** in the pane, writes one Markdown file per note with YAML front matter (title, created, notebook, tags, project, pinned, color) to `~/Documents/Claude Notes/Export <date>/<Notebook>/`. Open that folder as an Obsidian vault, or use Notion's **Import → Markdown**.
+**Export.** `/notes-export`, or **⤓ Export** in the pane, writes one Markdown file per note with YAML front matter (title, created, notebook, tags, project, pinned, color) to `~/Documents/Clipnote/Export <date>/<Notebook>/`. Open that folder as an Obsidian vault, or use Notion's **Import → Markdown**.
 
-**Backups.** A JSON backup is saved automatically once a day to `~/Documents/Claude Notes/Backups/`, and the newest 14 automatic ones are kept. `/notes-backup` saves one by hand, and backups you make yourself are never pruned. `/notes-restore [path]` adds back the notes from a backup that are missing now (the newest backup when no path is given). Notes you already have are left as they are.
+**Backups.** A JSON backup is saved automatically once a day to `~/Documents/Clipnote/Backups/`, and the newest 14 automatic ones are kept. `/notes-backup` saves one by hand, and backups you make yourself are never pruned. `/notes-restore [path]` adds back the notes from a backup that are missing now (the newest backup when no path is given). Notes you already have are left as they are.
 
 ## Commands
 
 | Command | Does |
 | --- | --- |
-| `/notes` | Open the Notes pane |
+| `/notes` | Open the Clipnote pane |
 | `/note [@Notebook] [!] text` | Add a note; with no text, add your selection |
 | `/notes-ask <question>` | Ask your notes |
 | `/notes-export` | Export for Obsidian / Notion |
@@ -117,7 +117,7 @@ The `<!-- note:… -->` markers tie a section to its note: leave them in place. 
 
 ## Privacy
 
-- Notes are stored on your machine: in Claude Code's plugin store, and as Markdown and JSON files under `~/Documents/Claude Notes/`.
+- Notes are stored on your machine: in Claude Code's plugin store, and as Markdown and JSON files under `~/Documents/Clipnote/`.
 - Notes are sent to Anthropic's API only when you use a Claude feature: a title, Summarize, Ask, Claude's `search_notes` tool, or notes you marked 🧠 Remember.
 - The mod makes no other network requests.
 

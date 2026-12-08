@@ -7,14 +7,14 @@ import type { Composer, Note, NoteColor, NoteKind, View } from '../types'
 // Constants and state
 // ============================================================================
 
-const PLUGIN = 'chat-notes'
-const PANE = 'chat-notes'
-const TITLE = 'Notes'
+const PLUGIN = 'clipnote'
+const PANE = 'clipnote'
+const TITLE = 'Clipnote'
 const STORE_NOTES = 'notes' // $.store: the notes, kept across sessions
 const STORE_NOTEBOOKS = 'notebooks' // $.store: notebook names, in order
 const STORE_LAST_BACKUP = 'lastBackup' // $.store: ISO time of the last automatic backup
 const STORE_SYNC_LOCK = 'syncLock' // $.store: ms time a session started reading the files
-const MD_DIR = 'Documents/Claude Notes' // under the home folder
+const MD_DIR = 'Documents/Clipnote' // under the home folder
 const DEFAULT_NOTEBOOKS = ['Inbox', 'Work', 'Ideas', 'Learning']
 const INBOX = 'Inbox'
 const NEW_NOTEBOOK = '__new__'
@@ -31,19 +31,19 @@ const REMEMBER_BUDGET = 8_000
 const TOOL_SEARCH = 'search_notes'
 const TOOL_ADD = 'add_note'
 
-const notes = atom({ plugin: 'chat-notes', key: 'notes' } as const, [], {
+const notes = atom({ plugin: 'clipnote', key: 'notes' } as const, [], {
   shape: 'notes-4',
 })
-const notebooksRef = { plugin: 'chat-notes', key: 'notebooks' } as const
-const viewRef = { plugin: 'chat-notes', key: 'view' } as const
-const composerRef = { plugin: 'chat-notes', key: 'composer' } as const
-const menuRef = { plugin: 'chat-notes', key: 'menuFor' } as const
-const expandedRef = { plugin: 'chat-notes', key: 'expanded' } as const
-const undoRef = { plugin: 'chat-notes', key: 'undo' } as const
-const busyRef = { plugin: 'chat-notes', key: 'busy' } as const
-const confirmRef = { plugin: 'chat-notes', key: 'confirmClear' } as const
-const askRef = { plugin: 'chat-notes', key: 'ask' } as const
-const toolsRef = { plugin: 'chat-notes', key: 'isToolsOpen' } as const
+const notebooksRef = { plugin: 'clipnote', key: 'notebooks' } as const
+const viewRef = { plugin: 'clipnote', key: 'view' } as const
+const composerRef = { plugin: 'clipnote', key: 'composer' } as const
+const menuRef = { plugin: 'clipnote', key: 'menuFor' } as const
+const expandedRef = { plugin: 'clipnote', key: 'expanded' } as const
+const undoRef = { plugin: 'clipnote', key: 'undo' } as const
+const busyRef = { plugin: 'clipnote', key: 'busy' } as const
+const confirmRef = { plugin: 'clipnote', key: 'confirmClear' } as const
+const askRef = { plugin: 'clipnote', key: 'ask' } as const
+const toolsRef = { plugin: 'clipnote', key: 'isToolsOpen' } as const
 
 const DEFAULT_VIEW: View = { notebook: '', scope: 'all', tag: '', query: '', project: '', color: '' }
 
@@ -278,7 +278,7 @@ const notebookMarkdown = (name: string, list: Note[]) =>
   [
     `# ${name}`,
     '',
-    `_${list.length} note${list.length === 1 ? '' : 's'} · kept by the chat-notes mod for Claude Code. You can edit this file: change a title or text, add a "## New note" section, delete a section, or move one to another notebook's file. The Notes pane picks it up within seconds._`,
+    `_${list.length} note${list.length === 1 ? '' : 's'} · kept by Clipnote for Claude Code. You can edit this file: change a title or text, add a "## New note" section, delete a section, or move one to another notebook's file. The Clipnote pane picks it up within seconds._`,
     '',
     ...ordered(list).flatMap(n => {
       const tags = tagsOf(n)
@@ -615,7 +615,7 @@ async function backup($: EngineInterface, isAuto = false) {
   const books = await bookNames($, list)
   await $.fs.write(
     path,
-    JSON.stringify({ format: 'chat-notes-backup', version: 1, savedAt: new Date().toISOString(), notebooks: books, notes: list }, null, 2),
+    JSON.stringify({ format: 'clipnote-backup', version: 1, savedAt: new Date().toISOString(), notebooks: books, notes: list }, null, 2),
   )
   if (isAuto) {
     // Keep the newest automatic backups only; backups you made yourself stay.
@@ -656,7 +656,7 @@ async function latestBackup($: EngineInterface) {
 /** Adds the backup's notes that are missing here; touches none that exist. */
 async function restore($: EngineInterface, path: string) {
   const data = JSON.parse(await $.fs.read(path)) as { format?: string; notes?: unknown; notebooks?: unknown }
-  if (data.format !== 'chat-notes-backup') throw new Error('not a chat-notes backup file')
+  if (data.format !== 'clipnote-backup' && data.format !== 'chat-notes-backup') throw new Error('not a Clipnote backup file')
   const incoming = asNotes(data.notes)
   let added = 0
   await changeNotes($, all => {
@@ -989,7 +989,7 @@ export const register: Register = on => {
       name: 'note',
       description: 'Add a note: /note [@Notebook] [!] text — #tags work; no text saves your selection',
     })
-    await $.command.register({ name: 'notes', description: 'Open the Notes pane' })
+    await $.command.register({ name: 'notes', description: 'Open the Clipnote pane' })
     await $.command.register({ name: 'notes-ask', description: 'Ask a question your saved notes can answer' })
     await $.command.register({ name: 'notes-export', description: 'Export notes as Markdown with front matter (Obsidian, Notion)' })
     await $.command.register({ name: 'notes-backup', description: 'Save a JSON backup of all notes' })
@@ -1001,7 +1001,7 @@ export const register: Register = on => {
       name: TOOL_SEARCH,
       title: 'Search notes',
       description:
-        'Search the notes the person saved with the chat-notes mod (text, code, replies and comments they kept from earlier chats). Use it when they ask about their notes, about something they saved, noted or decided earlier, or say "my notes". Returns the matching notes, newest first.',
+        'Search the notes the person saved with Clipnote (text, code, replies and comments they kept from earlier chats). Use it when they ask about their notes, about something they saved, noted or decided earlier, or say "my notes". Returns the matching notes, newest first.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1019,7 +1019,7 @@ export const register: Register = on => {
       name: TOOL_ADD,
       title: 'Add note',
       description:
-        'Save a note to the person\'s notes (the chat-notes mod). Use it only when they ask you to save, note or remember something in their notes. Write the note in Markdown; #tags in the text become tags.',
+        'Save a note to the person\'s notes (Clipnote). Use it only when they ask you to save, note or remember something in their notes. Write the note in Markdown; #tags in the text become tags.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -1048,7 +1048,7 @@ export const register: Register = on => {
   // ---- the model's tools ----
 
   // A RegExp: these tools are this mod's own, so no build's tool list names them yet.
-  on('tool.run', { tool: /^mcp__chat-notes__search_notes$/ }, async ($, e) => {
+  on('tool.run', { tool: /^mcp__clipnote__search_notes$/ }, async ($, e) => {
     const input = e as unknown as { query?: string; notebook?: string; tag?: string; limit?: number }
     const limit = Math.min(50, Math.max(1, Math.round(input.limit ?? 15)))
     let list = asNotes(await $.store.get(STORE_NOTES))
@@ -1065,7 +1065,7 @@ export const register: Register = on => {
     return { result: { count: top.length }, content: [{ type: 'text', text }] }
   })
 
-  on('tool.run', { tool: /^mcp__chat-notes__add_note$/ }, async ($, e) => {
+  on('tool.run', { tool: /^mcp__clipnote__add_note$/ }, async ($, e) => {
     const input = e as unknown as { text?: string; title?: string; notebook?: string; remember?: boolean }
     if (!input.text?.trim()) return { result: { isSaved: false }, content: [{ type: 'text', text: 'Nothing saved: text is empty.' }] }
     const notebook = input.notebook?.trim() ? await addNotebook($, input.notebook) : undefined
@@ -1087,7 +1087,7 @@ export const register: Register = on => {
     const kept = ordered(asNotes(await $.store.get(STORE_NOTES)).filter(n => n.remember))
     const lines = [
       '# Saved notes',
-      `The person keeps notes with the chat-notes mod. When they ask about their notes or something they saved earlier, call mcp__${PLUGIN}__${TOOL_SEARCH}. When they ask you to save something to their notes, call mcp__${PLUGIN}__${TOOL_ADD}.`,
+      `The person keeps notes with Clipnote. When they ask about their notes or something they saved earlier, call mcp__${PLUGIN}__${TOOL_SEARCH}. When they ask you to save something to their notes, call mcp__${PLUGIN}__${TOOL_ADD}.`,
     ]
     if (kept.length > 0) {
       lines.push('', 'They asked you to keep these notes in mind in every conversation:', '<remembered_notes>', ...forModel(kept, REMEMBER_BUDGET), '</remembered_notes>')
@@ -1127,7 +1127,7 @@ export const register: Register = on => {
     if (q === '') {
       await $.state.set(askRef, { question: '', answer: '', count: 0, isBusy: false })
       await $.ui.open({ id: PANE, title: TITLE, focus: true })
-      return { text: 'Type your question in the Notes pane.' }
+      return { text: 'Type your question in the Clipnote pane.' }
     }
     await $.ui.open({ id: PANE, title: TITLE })
     await runAsk($, q)

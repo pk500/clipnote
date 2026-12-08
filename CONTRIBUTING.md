@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for helping make chat-notes better. Bug reports, ideas and pull requests are all welcome.
+Thanks for helping make Clipnote better. Bug reports, ideas and pull requests are all welcome.
 
 ## Reporting a bug
 
@@ -8,7 +8,7 @@ Open an issue with:
 
 - what you did, what you expected, and what happened instead
 - your Claude Code version (`claude --version`) and where you use it (desktop app, terminal, IDE)
-- any line the transcript shows naming `chat-notes` (a hook that failed prints one)
+- any line the transcript shows naming `clipnote` (a hook that failed prints one)
 
 Please don't paste notes that hold private data.
 
@@ -25,7 +25,7 @@ The whole mod is three files:
 ### Run it from your clone
 
 ```bash
-claude --plugin-dir /path/to/chat-notes
+claude --plugin-dir /path/to/clipnote
 ```
 
 Claude Code reloads the mod when its files change.

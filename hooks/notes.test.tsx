@@ -1,13 +1,13 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-const MENU = { plugin: 'chat-notes', component: 'ContextMenu' } as const
+const MENU = { plugin: 'clipnote', component: 'ContextMenu' } as const
 const PANE = {
-  plugin: 'chat-notes',
+  plugin: 'clipnote',
   component: 'Pane',
-  requestId: 'chat-notes',
+  requestId: 'clipnote',
   props: {
-    title: 'Notes',
+    title: 'Clipnote',
     isFocused: true,
     bodyColumns: 60,
     placement: 'dock',
@@ -15,7 +15,7 @@ const PANE = {
     view: {},
   },
 } as const
-const DIR = '/Users/demo/Documents/Claude Notes'
+const DIR = '/Users/demo/Documents/Clipnote'
 
 let files: Record<string, string> = {}
 const ran: string[] = []
@@ -79,7 +79,7 @@ const engine = (on: On, stored?: Record<string, unknown>) => {
     return next(e)
   }) as never)
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }))
-  on('tool.register', ((_: unknown, e: { name: string }) => ({ value: { tool: `mcp__chat-notes__${e.name}` } })) as never)
+  on('tool.register', ((_: unknown, e: { name: string }) => ({ value: { tool: `mcp__clipnote__${e.name}` } })) as never)
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('ui.open', () => ({ value: { isPlaced: true } }))
   on('ui.status', ((_: unknown, e: { text?: string }) => {
@@ -141,7 +141,7 @@ test('code, links and whole replies get their own rows', async ($, on) => {
   engine(on)
   await start($)
   const reply = await $.ui.mount({
-    plugin: 'chat-notes',
+    plugin: 'clipnote',
     surface: 'desktop',
     component: 'AssistantMessage',
     requestId: 'reply-7',
@@ -300,7 +300,7 @@ test('Remember in every chat: tells this chat and adds the note to new chats\' p
   await pane.unmount()
 
   const composed = await $.prompt.compose(run({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })) as unknown as { sections: { id: string; text: string }[] }
-  const section = composed.sections.find(s => s.id === 'chat-notes:notes')
+  const section = composed.sections.find(s => s.id === 'clipnote:notes')
   expect(section?.text).toContain('<remembered_notes>')
   expect(section?.text).toContain('Always answer in Hinglish')
 })
@@ -308,10 +308,10 @@ test('Remember in every chat: tells this chat and adds the note to new chats\' p
 test('Claude can search and add notes through its tools', async ($, on) => {
   engine(on, { notes: [{ id: 's', text: 'Stripe keys live in 1Password', title: 'Where secrets live', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
-  const found = await $.tool.call(run({ tool: 'mcp__chat-notes__search_notes', query: 'stripe' }))
+  const found = await $.tool.call(run({ tool: 'mcp__clipnote__search_notes', query: 'stripe' }))
   expect(JSON.stringify(found)).toContain('Stripe keys live in 1Password')
 
-  await $.tool.call(run({ tool: 'mcp__chat-notes__add_note', text: 'Rotate keys monthly', notebook: 'Security' }))
+  await $.tool.call(run({ tool: 'mcp__clipnote__add_note', text: 'Rotate keys monthly', notebook: 'Security' }))
   expect(files[`${DIR}/Security.md`]).toContain('Rotate keys monthly')
 })
 
@@ -412,7 +412,7 @@ test('an older version\'s file (no markers) is rewritten, never read as deletes 
   engine(on, { notes: [{ id: 'o1', text: 'old note', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
   const path = `${DIR}/Inbox.md`
-  files[path] = '# Inbox\n\n_1 note · written by the chat-notes mod._\n\n## 📝 2026-12-07 10:00\n\n_2026-12-07 10:00_\n\nold note\n\n---\n'
+  files[path] = '# Inbox\n\n_1 note · written by the clipnote mod._\n\n## 📝 2026-12-07 10:00\n\n_2026-12-07 10:00_\n\nold note\n\n---\n'
   const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await pane.press({ key: 'tools' })
   await pane.press({ key: 'sync-now' })
