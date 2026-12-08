@@ -1,0 +1,1718 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-code'
+
+import type { Composer, Note, NoteColor, NoteKind, View } from '../types'
+
+// ============================================================================
+// Constants and state
+// ============================================================================
+
+const PLUGIN = 'chat-notes'
+const PANE = 'chat-notes'
+const TITLE = 'Notes'
+const STORE_NOTES = 'notes' // $.store: the notes, kept across sessions
+const STORE_NOTEBOOKS = 'notebooks' // $.store: notebook names, in order
+const STORE_LAST_BACKUP = 'lastBackup' // $.store: ISO time of the last automatic backup
+const STORE_SYNC_LOCK = 'syncLock' // $.store: ms time a session started reading the files
+const MD_DIR = 'Documents/Claude Notes' // under the home folder
+const DEFAULT_NOTEBOOKS = ['Inbox', 'Work', 'Ideas', 'Learning']
+const INBOX = 'Inbox'
+const NEW_NOTEBOOK = '__new__'
+const ALL = '__all__'
+const DESKTOP_SESSION = /^local_[A-Za-z0-9-]{1,64}$/
+const LONG_CHARS = 500
+const LONG_LINES = 8
+const TITLE_MODEL = 'haiku'
+const SMART_MODEL = 'sonnet'
+const SYNC_EVERY_MS = 10_000
+const BACKUP_EVERY_MS = 24 * 3600_000
+const BACKUPS_KEPT = 14
+const REMEMBER_BUDGET = 8_000
+const TOOL_SEARCH = 'search_notes'
+const TOOL_ADD = 'add_note'
+
+const notes = atom({ plugin: 'chat-notes', key: 'notes' } as const, [], {
+  shape: 'notes-4',
+})
+const notebooksRef = { plugin: 'chat-notes', key: 'notebooks' } as const
+const viewRef = { plugin: 'chat-notes', key: 'view' } as const
+const composerRef = { plugin: 'chat-notes', key: 'composer' } as const
+const menuRef = { plugin: 'chat-notes', key: 'menuFor' } as const
+const expandedRef = { plugin: 'chat-notes', key: 'expanded' } as const
+const undoRef = { plugin: 'chat-notes', key: 'undo' } as const
+const busyRef = { plugin: 'chat-notes', key: 'busy' } as const
+const confirmRef = { plugin: 'chat-notes', key: 'confirmClear' } as const
+const askRef = { plugin: 'chat-notes', key: 'ask' } as const
+const toolsRef = { plugin: 'chat-notes', key: 'isToolsOpen' } as const
+
+const DEFAULT_VIEW: View = { notebook: '', scope: 'all', tag: '', query: '', project: '', color: '' }
+
+// The text of each assistant reply block as the transcript drew it, by row id,
+// so "Save this reply" can file the whole block. Lost on reload; refilled as rows draw.
+const replies = new Map<string, string>()
+const remember = (id: string, text: string) => {
+  replies.delete(id)
+  replies.set(id, text)
+  if (replies.size > 400) replies.delete(replies.keys().next().value as string)
+}
+
+let syncTimer: Timer | undefined
+let isPulling = false
+
+// ============================================================================
+// Pure helpers
+// ============================================================================
+
+const isNote = (n: unknown): n is Note =>
+  typeof n === 'object' &&
+  n !== null &&
+  typeof (n as Note).id === 'string' &&
+  typeof (n as Note).text === 'string' &&
+  typeof (n as Note).at === 'string'
+
+const asNotes = (v: unknown): Note[] => (Array.isArray(v) ? v.filter(isNote) : [])
+
+const asNames = (v: unknown): string[] =>
+  Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string' && s.trim() !== '') : []
+
+const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
+
+const notebookOf = (n: Note) => n.notebook || INBOX
+
+const folderName = (cwd?: string) =>
+  cwd ? (cwd.replace(/\/+$/, '').split('/').pop() ?? cwd) : undefined
+
+const pad = (n: number) => String(n).padStart(2, '0')
+const stamp = (iso: string) => {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+const fileStamp = (d = new Date()) => stamp(d.toISOString()).replace(' ', ' ').replace(':', '')
+
+const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+
+const ago = (iso: string, now = new Date()) => {
+  const t = new Date(iso).getTime()
+  if (Number.isNaN(t)) return ''
+  const s = Math.max(0, Math.round((now.getTime() - t) / 1000))
+  if (s < 60) return 'just now'
+  if (s < 3600) return `${Math.floor(s / 60)}m ago`
+  if (t >= startOfDay(now)) return `${Math.floor(s / 3600)}h ago`
+  const days = Math.round((startOfDay(now) - startOfDay(new Date(t))) / 86_400_000)
+  if (days === 1) return 'yesterday'
+  if (days < 7) return `${days}d ago`
+  return stamp(iso).slice(0, 10)
+}
+
+const groupOf = (iso: string, now = new Date()) => {
+  const t = new Date(iso).getTime()
+  const today = startOfDay(now)
+  if (t >= today) return 'Today'
+  if (t >= today - 86_400_000) return 'Yesterday'
+  if (t >= today - 6 * 86_400_000) return 'This week'
+  return 'Earlier'
+}
+
+const TAG = /(?:^|[\s(])#([\p{L}\p{N}_-]{1,40})/gu
+const tagsOf = (n: Note) => {
+  // Code is full of '#' that are not tags: read tags from the comment alone there.
+  const source = n.kind === 'code' ? (n.comment ?? '') : `${n.comment ?? ''}\n${n.title ?? ''}\n${n.text}`
+  const found = new Set<string>()
+  for (const m of source.matchAll(TAG)) found.add((m[1] ?? '').toLowerCase())
+  found.delete('')
+  return [...found]
+}
+
+/** Pinned first, then newest first. */
+const ordered = (list: Note[]) =>
+  [...list].sort(
+    (a, b) => Number(b.pinned ?? false) - Number(a.pinned ?? false) || b.at.localeCompare(a.at),
+  )
+
+const fence = (code: string) => (code.trimStart().startsWith('```') ? code : `\`\`\`\n${code}\n\`\`\``)
+const quote = (text: string) => text.replace(/^/gm, '> ')
+const unquote = (lines: string[]) => lines.map(l => l.replace(/^> ?/, '')).join('\n')
+
+/** The body as a card draws it: quoted under a comment, or fenced code. */
+const bodyOf = (n: Note) => {
+  if (n.kind === 'code') return fence(n.text)
+  return n.comment ? quote(n.text) : n.text
+}
+/** Comment and body together: what a card and a Markdown file show. */
+const contentOf = (n: Note) => [n.comment, bodyOf(n)].filter(Boolean).join('\n\n')
+/** What Copy and "Use in prompt" take. */
+const plainOf = (n: Note) =>
+  [n.comment, n.kind === 'code' ? fence(n.text) : n.text].filter(Boolean).join('\n\n')
+
+const isLong = (text: string) => text.length > LONG_CHARS || text.split('\n').length > LONG_LINES
+
+/** A short preview that keeps code fences closed. */
+const clip = (text: string) => {
+  let out = text.split('\n').slice(0, LONG_LINES).join('\n')
+  if (out.length > LONG_CHARS) out = `${out.slice(0, LONG_CHARS).trimEnd()}…`
+  if ((out.match(/```/g) ?? []).length % 2 === 1) out += '\n```'
+  return out
+}
+
+const KIND_ICON: Record<NoteKind, string> = {
+  text: '📝',
+  code: '🧩',
+  reply: '💬',
+  summary: '✨',
+  manual: '✍️',
+  link: '🔗',
+  answer: '🔎',
+}
+const ICONS = new RegExp(`^(?:${Object.values(KIND_ICON).join('|')})\\s*`, 'u')
+
+const COLORS: NoteColor[] = ['red', 'yellow', 'green', 'blue', 'purple']
+const COLOR_DOT: Record<NoteColor, string> = { red: '🔴', yellow: '🟡', green: '🟢', blue: '🔵', purple: '🟣' }
+const COLOR_THEME = {
+  red: 'error',
+  yellow: 'warning',
+  green: 'success',
+  blue: 'suggestion',
+  purple: 'planMode',
+} as const satisfies Record<NoteColor, string>
+
+const isColor = (v: string): v is NoteColor => (COLORS as string[]).includes(v)
+
+const safeFile = (name: string) =>
+  name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim().slice(0, 80) || INBOX
+
+const haystack = (n: Note) =>
+  [n.title, n.comment, n.text, folderName(n.cwd), notebookOf(n), ...tagsOf(n).map(t => `#${t}`)]
+    .join('\n')
+    .toLowerCase()
+
+const matches = (n: Note, view: View, here: string) => {
+  if (view.notebook && notebookOf(n) !== view.notebook) return false
+  if (view.scope === 'chat' && n.sessionId !== here) return false
+  if (view.scope === 'pinned' && !n.pinned) return false
+  if (view.scope === 'remembered' && !n.remember) return false
+  if (view.tag && !tagsOf(n).includes(view.tag)) return false
+  if (view.project && folderName(n.cwd) !== view.project) return false
+  if (view.color && n.color !== view.color) return false
+  const q = view.query.trim().toLowerCase()
+  return q === '' || haystack(n).includes(q)
+}
+
+/** The notes holding any of the question's words, most words first, newest first among equals. */
+const rankHits = (list: Note[], question: string) => {
+  const words = [...new Set(question.toLowerCase().split(/[^\p{L}\p{N}#_-]+/u).filter(w => w.length > 1))]
+  return ordered(list)
+    .map(n => {
+      const hay = haystack(n)
+      return { n, score: words.filter(w => hay.includes(w)).length }
+    })
+    .filter(s => s.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .map(s => s.n)
+}
+
+/** As rankHits, then every other note, newest first: what an answer may draw on. */
+const rank = (list: Note[], question: string) => {
+  const hits = rankHits(list, question)
+  const hitIds = new Set(hits.map(n => n.id))
+  return [...hits, ...ordered(list).filter(n => !hitIds.has(n.id))]
+}
+
+/** Notes as plain text for Claude to read, within a character budget. */
+const forModel = (list: Note[], budget: number) => {
+  const blocks: string[] = []
+  for (const n of list) {
+    const tags = tagsOf(n)
+    const block = [
+      `<note id="${n.id}" notebook="${notebookOf(n)}" date="${stamp(n.at)}"${n.title ? ` title="${n.title.replace(/"/g, "'")}"` : ''}${tags.length ? ` tags="${tags.join(' ')}"` : ''}${n.cwd ? ` project="${folderName(n.cwd)}"` : ''}>`,
+      plainOf(n),
+      '</note>',
+    ].join('\n')
+    if (block.length > budget) break
+    budget -= block.length
+    blocks.push(block)
+  }
+  return blocks
+}
+
+// ---------- quick add: /note @Work ! #idea text ----------
+
+const parseQuickAdd = (raw: string, books: string[]) => {
+  let rest = raw.trim()
+  let notebook: string | undefined
+  let isNewNotebook = false
+  let pinned = false
+  for (let i = 0; i < 3; i++) {
+    const at = /^@(\S{1,40})\s+/u.exec(rest)
+    if (at && !notebook) {
+      const name = at[1] ?? ''
+      const known = books.find(b => b.toLowerCase() === name.toLowerCase())
+      notebook = known ?? name
+      isNewNotebook = !known
+      rest = rest.slice(at[0].length)
+      continue
+    }
+    const colon = /^([^\s:]{1,40}):\s+/u.exec(rest)
+    const named = colon ? books.find(b => b.toLowerCase() === (colon[1] ?? '').toLowerCase()) : undefined
+    if (colon && named && !notebook) {
+      notebook = named
+      rest = rest.slice(colon[0].length)
+      continue
+    }
+    const bang = /^!\s+/.exec(rest)
+    if (bang) {
+      pinned = true
+      rest = rest.slice(bang[0].length)
+      continue
+    }
+    break
+  }
+  return { text: rest.trim(), notebook, isNewNotebook, pinned }
+}
+
+// ---------- the Markdown files, both ways ----------
+
+const META = /^_.*_$/
+
+const notebookMarkdown = (name: string, list: Note[]) =>
+  [
+    `# ${name}`,
+    '',
+    `_${list.length} note${list.length === 1 ? '' : 's'} · kept by the chat-notes mod for Claude Code. You can edit this file: change a title or text, add a "## New note" section, delete a section, or move one to another notebook's file. The Notes pane picks it up within seconds._`,
+    '',
+    ...ordered(list).flatMap(n => {
+      const tags = tagsOf(n)
+      const meta = [
+        stamp(n.at),
+        folderName(n.cwd) ? `from ${folderName(n.cwd)}` : '',
+        n.pinned ? '📌 pinned' : '',
+        n.remember ? '🧠 remembered' : '',
+        n.color ? `${COLOR_DOT[n.color]} ${n.color}` : '',
+        tags.length ? tags.map(t => `#${t}`).join(' ') : '',
+      ].filter(Boolean).join(' · ')
+      return [
+        `<!-- note:${n.id} -->`,
+        `## ${KIND_ICON[n.kind ?? 'text']} ${n.title ?? stamp(n.at)}`,
+        `_${meta}_`,
+        '',
+        contentOf(n),
+        '<!-- /note -->',
+        '',
+      ]
+    }),
+  ].join('\n')
+
+type Parsed = { id?: string; title: string; content: string }
+
+const parseNotebook = (md: string): Parsed[] => {
+  const out: Parsed[] = []
+  let block: { id?: string; lines: string[] } | null = null
+  const flush = () => {
+    if (!block) return
+    const head = block.lines.findIndex(l => l.startsWith('## '))
+    if (head >= 0) {
+      const rest = block.lines.slice(head + 1)
+      while (rest.length > 0 && rest[0]?.trim() === '') rest.shift()
+      if (block.id && rest.length > 0 && META.test(rest[0]?.trim() ?? '')) rest.shift()
+      out.push({
+        ...(block.id ? { id: block.id } : {}),
+        title: (block.lines[head] ?? '').slice(3).trim().replace(ICONS, '').trim(),
+        content: rest.join('\n').trim(),
+      })
+    }
+    block = null
+  }
+  for (const line of md.split('\n')) {
+    const open = /^<!-- note:([A-Za-z0-9_-]{1,80}) -->\s*$/.exec(line)
+    if (open) {
+      flush()
+      block = { id: open[1], lines: [] }
+      continue
+    }
+    if (/^<!-- \/note -->\s*$/.test(line)) {
+      flush()
+      continue
+    }
+    if (line.startsWith('## ') && (!block || !block.id)) {
+      flush()
+      block = { lines: [line] }
+      continue
+    }
+    block?.lines.push(line)
+  }
+  flush()
+  return out
+}
+
+/** Reads an edited section back into its note: title, comment and body. */
+const applyParsed = (n: Note, p: Parsed, notebook: string): Note => {
+  const next: Note = { ...n, notebook }
+  if (p.title === '' || p.title === stamp(n.at)) delete next.title
+  else next.title = p.title
+  if (p.content !== contentOf(n)) {
+    let text = p.content
+    let comment = ''
+    if (n.kind === 'code') {
+      const m = /```[\s\S]*```\s*$/.exec(p.content)
+      if (m) {
+        text = m[0].trim()
+        comment = p.content.slice(0, m.index).trim()
+      }
+    } else if (n.comment) {
+      const lines = p.content.split('\n')
+      let j = lines.length
+      while (j > 0 && /^>/.test(lines[j - 1] ?? '')) j--
+      if (j < lines.length) {
+        text = unquote(lines.slice(j))
+        comment = lines.slice(0, j).join('\n').trim()
+      } else {
+        text = n.text
+        comment = p.content
+      }
+    }
+    next.text = text || n.text
+    if (comment) next.comment = comment
+    else delete next.comment
+  }
+  if (next.title !== n.title || next.text !== n.text || next.comment !== n.comment || next.notebook !== n.notebook) {
+    next.updatedAt = new Date().toISOString()
+  }
+  return next
+}
+
+// ============================================================================
+// Storage: $.store is the record, the atom mirrors it for drawing,
+// and every change rewrites the Markdown files.
+// ============================================================================
+
+/** Writes a new list: store, the pane, the files, the status line. */
+async function commit($: EngineInterface, change: (list: Note[]) => Note[]) {
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const held = await $.store.get(STORE_NOTES, { isVersioned: true })
+    const next = change(asNotes(held.value))
+    const { isSet } = await $.store.set(STORE_NOTES, next, { ifVersion: held.version })
+    if (isSet) {
+      await update($, notes, () => next)
+      await writeMarkdown($, next)
+      showStatus($, next)
+      return next
+    }
+  }
+  throw new Error('Could not save notes: the store kept changing')
+}
+
+/** Every change made in Claude: first takes in what was edited in the files. */
+async function changeNotes($: EngineInterface, change: (list: Note[]) => Note[]) {
+  await pullFileEdits($)
+  return commit($, change)
+}
+
+function showStatus($: EngineInterface, list: Note[]) {
+  const kept = list.filter(n => n.remember).length
+  $.ui.status(list.length === 0 ? undefined : `📝 ${list.length} note${list.length === 1 ? '' : 's'}${kept ? ` · 🧠 ${kept}` : ''}`)
+}
+
+async function loadNotebooks($: EngineInterface) {
+  const stored = asNames(await $.store.get(STORE_NOTEBOOKS))
+  const names = stored.length > 0 ? stored : DEFAULT_NOTEBOOKS
+  await $.state.set(notebooksRef, names)
+  return names
+}
+
+async function addNotebook($: EngineInterface, raw: string) {
+  const name = raw.trim().slice(0, 40)
+  if (name === '') return undefined
+  const names = await loadNotebooks($)
+  const existing = names.find(n => n.toLowerCase() === name.toLowerCase())
+  if (existing) return existing
+  const next = [...names, name]
+  await $.store.set(STORE_NOTEBOOKS, next)
+  await $.state.set(notebooksRef, next)
+  return name
+}
+
+async function syncFromStore($: EngineInterface) {
+  const list = asNotes(await $.store.get(STORE_NOTES))
+  await update($, notes, () => list)
+  await loadNotebooks($)
+  showStatus($, list)
+  return list
+}
+
+async function mdDir($: EngineInterface) {
+  return `${(await $.env.get('HOME')) ?? '.'}/${MD_DIR}`
+}
+
+async function bookNames($: EngineInterface, list: Note[]) {
+  return [...new Set([...((await $.state.get(notebooksRef)).value ?? DEFAULT_NOTEBOOKS), ...list.map(notebookOf)])]
+}
+
+async function writeMarkdown($: EngineInterface, list: Note[]) {
+  try {
+    const dir = await mdDir($)
+    await Promise.all(
+      (await bookNames($, list)).map(async name => {
+        const inBook = list.filter(n => notebookOf(n) === name)
+        const path = `${dir}/${safeFile(name)}.md`
+        // Don't litter the folder with empty notebooks; empty one that had notes.
+        if (inBook.length === 0 && !(await $.fs.exists(path))) return
+        await $.fs.write(path, notebookMarkdown(name, inBook))
+      }),
+    )
+  } catch (err) {
+    $.ui.toast(`Notes saved, but the Markdown files could not be written: ${String(err)}`)
+  }
+}
+
+/**
+ * Takes in edits made to the notebook files outside Claude: changed titles and
+ * text, new "## " sections, deleted sections, sections moved between files.
+ * A file that reads exactly as the mod wrote it is skipped.
+ */
+async function pullFileEdits($: EngineInterface) {
+  if (isPulling) return 0
+  isPulling = true
+  try {
+    const now = Date.now()
+    const lock = await $.store.get(STORE_SYNC_LOCK, { isVersioned: true })
+    if (typeof lock.value === 'number' && now - lock.value < 15_000) return 0
+    const claim = await $.store.set(STORE_SYNC_LOCK, now, { ifVersion: lock.version })
+    if (!claim.isSet) return 0
+    try {
+      return await pullUnderLock($)
+    } finally {
+      await $.store.set(STORE_SYNC_LOCK, 0)
+    }
+  } catch {
+    return 0
+  } finally {
+    isPulling = false
+  }
+}
+
+async function pullUnderLock($: EngineInterface) {
+  const dir = await mdDir($)
+  let entries: { name: string; kind: string }[]
+  try {
+    entries = await $.fs.list(dir)
+  } catch {
+    return 0
+  }
+  const list = asNotes(await $.store.get(STORE_NOTES))
+  const books = await bookNames($, list)
+  const seen = new Map<string, { p: Parsed; notebook: string }>()
+  const fresh: { p: Parsed; notebook: string }[] = []
+  const editedBooks = new Set<string>()
+  let hasStale = false
+
+  for (const entry of entries) {
+    if (entry.kind !== 'file' || !entry.name.endsWith('.md') || entry.name.startsWith('_')) continue
+    const base = entry.name.slice(0, -3)
+    const notebook = books.find(b => safeFile(b) === base) ?? base
+    const text = await $.fs.read(`${dir}/${entry.name}`)
+    const inBook = list.filter(n => notebookOf(n) === notebook)
+    if (text === notebookMarkdown(notebook, inBook)) continue
+    // A notebook that has notes but whose file holds none of their markers was
+    // written by an older version, or emptied by mistake: it gets rewritten,
+    // never read as "every note deleted, every section new".
+    if (inBook.length > 0 && !text.includes('<!-- note:')) {
+      hasStale = true
+      continue
+    }
+    const parsed = parseNotebook(text)
+    if (parsed.length === 0) continue
+    editedBooks.add(notebook)
+    for (const p of parsed) {
+      if (p.id && list.some(n => n.id === p.id)) seen.set(p.id, { p, notebook })
+      else if (p.content || p.title) fresh.push({ p, notebook })
+    }
+  }
+  if (editedBooks.size === 0) {
+    if (hasStale) await writeMarkdown($, list)
+    return 0
+  }
+
+  let changes = 0
+  let removed: Note[] = []
+  await commit($, all => {
+    const kept: Note[] = []
+    removed = []
+    for (const n of all) {
+      const hit = seen.get(n.id)
+      if (hit) {
+        const next = applyParsed(n, hit.p, hit.notebook)
+        if (next.updatedAt !== n.updatedAt) changes++
+        kept.push(next)
+      } else if (editedBooks.has(notebookOf(n))) {
+        removed.push(n)
+      } else {
+        kept.push(n)
+      }
+    }
+    const added = fresh.map(({ p, notebook }): Note => ({
+      id: newId(),
+      text: p.content || p.title,
+      ...(p.content && p.title ? { title: p.title } : {}),
+      notebook,
+      kind: 'manual',
+      at: new Date().toISOString(),
+    }))
+    changes += removed.length + added.length
+    return [...kept, ...added]
+  })
+  for (const name of editedBooks) if (!books.includes(name)) await addNotebook($, name)
+  if (removed.length > 0) {
+    await $.state.set(undoRef, {
+      label: `${removed.length} note${removed.length === 1 ? '' : 's'} removed in the Markdown files`,
+      notes: removed,
+    })
+  }
+  if (changes > 0) $.ui.toast(`Synced ${changes} change${changes === 1 ? '' : 's'} from your Markdown files`)
+  return changes
+}
+
+// ============================================================================
+// Export, backup, restore
+// ============================================================================
+
+const yaml = (v: unknown) => JSON.stringify(v)
+
+async function exportNotes($: EngineInterface) {
+  const list = asNotes(await $.store.get(STORE_NOTES))
+  const dir = `${await mdDir($)}/Export ${fileStamp()}`
+  const used = new Set<string>()
+  for (const n of ordered(list)) {
+    const tags = tagsOf(n)
+    const front = [
+      '---',
+      `title: ${yaml(n.title ?? (n.text.split('\n')[0] ?? '').slice(0, 80))}`,
+      `created: ${yaml(n.at)}`,
+      ...(n.updatedAt ? [`updated: ${yaml(n.updatedAt)}`] : []),
+      `notebook: ${yaml(notebookOf(n))}`,
+      `tags: ${yaml(tags)}`,
+      `kind: ${yaml(n.kind ?? 'text')}`,
+      ...(n.cwd ? [`project: ${yaml(folderName(n.cwd))}`] : []),
+      ...(n.pinned ? ['pinned: true'] : []),
+      ...(n.remember ? ['remembered: true'] : []),
+      ...(n.color ? [`color: ${yaml(n.color)}`] : []),
+      `id: ${yaml(n.id)}`,
+      '---',
+      '',
+    ]
+    const name = safeFile(`${stamp(n.at).slice(0, 10)} ${n.title ?? (n.text.split('\n')[0] ?? 'note')}`.slice(0, 70))
+    let file = `${dir}/${safeFile(notebookOf(n))}/${name}.md`
+    if (used.has(file)) file = `${dir}/${safeFile(notebookOf(n))}/${name} ${n.id.slice(-4)}.md`
+    used.add(file)
+    await $.fs.write(file, [...front, ...(n.title ? [`# ${n.title}`, ''] : []), contentOf(n), ''].join('\n'))
+  }
+  return { dir, count: list.length }
+}
+
+async function backup($: EngineInterface, isAuto = false) {
+  const list = asNotes(await $.store.get(STORE_NOTES))
+  const dir = `${await mdDir($)}/Backups`
+  const path = `${dir}/notes-${fileStamp().replace(' ', '-')}${isAuto ? '-auto' : ''}.json`
+  const books = await bookNames($, list)
+  await $.fs.write(
+    path,
+    JSON.stringify({ format: 'chat-notes-backup', version: 1, savedAt: new Date().toISOString(), notebooks: books, notes: list }, null, 2),
+  )
+  if (isAuto) {
+    // Keep the newest automatic backups only; backups you made yourself stay.
+    try {
+      const autos = (await $.fs.list(dir)).filter(e => e.kind === 'file' && /^notes-.*-auto\.json$/.test(e.name)).map(e => e.name).sort()
+      for (const old of autos.slice(0, Math.max(0, autos.length - BACKUPS_KEPT))) await $.fs.remove(`${dir}/${old}`)
+    } catch {
+      // pruning is best effort
+    }
+  }
+  return { path, count: list.length }
+}
+
+async function autoBackup($: EngineInterface) {
+  const last = await $.store.get(STORE_LAST_BACKUP)
+  const lastMs = typeof last === 'string' ? new Date(last).getTime() : 0
+  if (Date.now() - lastMs < BACKUP_EVERY_MS) return
+  if (asNotes(await $.store.get(STORE_NOTES)).length === 0) return
+  await $.store.set(STORE_LAST_BACKUP, new Date().toISOString())
+  try {
+    await backup($, true)
+  } catch {
+    // the next session tries again tomorrow
+  }
+}
+
+async function latestBackup($: EngineInterface) {
+  const dir = `${await mdDir($)}/Backups`
+  try {
+    const names = (await $.fs.list(dir)).filter(e => e.kind === 'file' && e.name.endsWith('.json')).map(e => e.name).sort()
+    const last = names[names.length - 1]
+    return last ? `${dir}/${last}` : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** Adds the backup's notes that are missing here; touches none that exist. */
+async function restore($: EngineInterface, path: string) {
+  const data = JSON.parse(await $.fs.read(path)) as { format?: string; notes?: unknown; notebooks?: unknown }
+  if (data.format !== 'chat-notes-backup') throw new Error('not a chat-notes backup file')
+  const incoming = asNotes(data.notes)
+  let added = 0
+  await changeNotes($, all => {
+    const have = new Set(all.map(n => n.id))
+    const missing = incoming.filter(n => !have.has(n.id))
+    added = missing.length
+    return [...all, ...missing]
+  })
+  for (const name of asNames(data.notebooks)) await addNotebook($, name)
+  return { added, total: incoming.length }
+}
+
+// ============================================================================
+// Adding, editing, deleting
+// ============================================================================
+
+type Draft = {
+  text: string
+  kind: NoteKind
+  comment?: string
+  title?: string
+  notebook?: string
+  rowId?: string
+  pinned?: boolean
+  remember?: boolean
+}
+
+async function where($: EngineInterface) {
+  const [sessionId, hostSessionId, cwd] = await Promise.all([
+    $.session.id(),
+    $.env.get('CLAUDE_CODE_HOST_SESSION_ID'),
+    $.session.cwd(),
+  ])
+  return {
+    sessionId,
+    cwd,
+    ...(hostSessionId && DESKTOP_SESSION.test(hostSessionId) ? { hostSessionId } : {}),
+  }
+}
+
+async function currentNotebook($: EngineInterface) {
+  const { value: view = DEFAULT_VIEW } = await $.state.get(viewRef)
+  return view.notebook || INBOX
+}
+
+async function addNote($: EngineInterface, draft: Draft, options: { isQuiet?: boolean } = {}) {
+  const text = draft.text.trim()
+  if (text === '') return undefined
+  const note: Note = {
+    id: newId(),
+    text,
+    kind: draft.kind,
+    notebook: draft.notebook || (await currentNotebook($)),
+    at: new Date().toISOString(),
+    ...(await where($)),
+  }
+  if (draft.comment?.trim()) note.comment = draft.comment.trim()
+  if (draft.title?.trim()) note.title = draft.title.trim()
+  if (draft.rowId) note.rowId = draft.rowId
+  if (draft.pinned) note.pinned = true
+  if (draft.remember) note.remember = true
+  await changeNotes($, list => [...list, note])
+  await $.state.set(undoRef, null)
+  if (!options.isQuiet) {
+    $.ui.toast(`Added to ${note.notebook}`)
+    void $.ui.open({ id: PANE, title: TITLE })
+  }
+  if (!note.title) void autoTitle($, note.id)
+  return note
+}
+
+async function deleteNotes($: EngineInterface, ids: Set<string>, label: string) {
+  let taken: Note[] = []
+  await changeNotes($, all => {
+    taken = all.filter(n => ids.has(n.id))
+    return all.filter(n => !ids.has(n.id))
+  })
+  if (taken.length > 0) await $.state.set(undoRef, { label, notes: taken })
+  await $.state.set(menuRef, '')
+}
+
+async function undoLast($: EngineInterface) {
+  const { value: undo } = await $.state.get(undoRef)
+  if (!undo) return
+  await changeNotes($, all => {
+    const have = new Set(all.map(n => n.id))
+    return [...all, ...undo.notes.filter(n => !have.has(n.id))]
+  })
+  await $.state.set(undoRef, null)
+  $.ui.toast(undo.notes.length === 1 ? 'Note restored' : `${undo.notes.length} notes restored`)
+}
+
+const patchNote = ($: EngineInterface, id: string, patch: (n: Note) => Note) =>
+  changeNotes($, all => all.map(n => (n.id === id ? patch(n) : n)))
+
+/** Turns "remember in every chat" on or off; on tells this chat at once too. */
+async function toggleRemember($: EngineInterface, note: Note) {
+  const on = !note.remember
+  await patchNote($, note.id, n => {
+    const next = { ...n }
+    if (on) next.remember = true
+    else delete next.remember
+    return next
+  })
+  if (on) {
+    try {
+      await $.session.append({
+        message: {
+          type: 'user',
+          content: [{
+            type: 'text',
+            text: `The person saved this note and asked you to keep it in mind in this and every future conversation:\n\n<note title="${(note.title ?? '').replace(/"/g, "'")}">\n${plainOf(note)}\n</note>`,
+          }],
+        },
+      })
+    } catch {
+      // the next chat gets it from the system prompt anyway
+    }
+  }
+  $.ui.toast(on ? '🧠 Claude will keep this note in mind in every chat' : 'No longer sent to new chats')
+}
+
+// ---------- the composer card ----------
+
+async function openComposer($: EngineInterface, composer: Composer) {
+  await $.state.set(composerRef, composer)
+  await $.ui.open({ id: PANE, title: TITLE, focus: true })
+}
+
+async function composeNew($: EngineInterface, draft: Partial<Draft> & { kind: NoteKind }) {
+  await openComposer($, {
+    mode: 'new',
+    text: draft.text ?? '',
+    comment: '',
+    title: draft.title ?? '',
+    notebook: draft.notebook || (await currentNotebook($)),
+    kind: draft.kind,
+    ...(draft.rowId ? { rowId: draft.rowId } : {}),
+  })
+}
+
+async function composeEdit($: EngineInterface, note: Note) {
+  await $.state.set(menuRef, '')
+  await openComposer($, {
+    mode: 'edit',
+    id: note.id,
+    text: note.text,
+    comment: note.comment ?? '',
+    title: note.title ?? '',
+    notebook: notebookOf(note),
+    kind: note.kind ?? 'text',
+  })
+}
+
+const editComposer = ($: EngineInterface, patch: Partial<Composer>) =>
+  update($, composerRef, c => (c ? { ...c, ...patch } : null))
+
+async function saveComposer($: EngineInterface) {
+  const { value: c } = await $.state.get(composerRef)
+  if (!c) return
+  if (c.text.trim() === '' && c.comment.trim() === '') {
+    $.ui.toast('Write something first')
+    return
+  }
+  if (c.mode === 'edit' && c.id) {
+    await patchNote($, c.id, n => {
+      const next: Note = { ...n, text: c.text.trim() || n.text, notebook: c.notebook, updatedAt: new Date().toISOString() }
+      if (c.comment.trim()) next.comment = c.comment.trim()
+      else delete next.comment
+      if (c.title.trim()) next.title = c.title.trim()
+      else delete next.title
+      return next
+    })
+    $.ui.toast('Note updated')
+  } else {
+    // Written from scratch: the typed text is the note itself.
+    const text = c.text.trim() || c.comment.trim()
+    const comment = c.text.trim() ? c.comment : ''
+    await addNote($, { text, comment, title: c.title, notebook: c.notebook, kind: c.kind, ...(c.rowId ? { rowId: c.rowId } : {}) })
+  }
+  await $.state.set(composerRef, null)
+}
+
+// ============================================================================
+// Claude's help: titles, summaries, answers
+// ============================================================================
+
+async function autoTitle($: EngineInterface, id: string, force = false) {
+  const note = (await read($, notes)).find(n => n.id === id)
+  if (!note || (note.title && !force)) return
+  const body = [note.comment, note.text].filter(Boolean).join('\n\n').trim()
+  if (!force && body.length < 120) return // short notes read fine as they are
+  try {
+    const r = await $.model.complete({
+      model: TITLE_MODEL,
+      maxTokens: 40,
+      system: 'You write short titles for saved notes.',
+      prompt: `Write a title of at most 7 words for the note below, in the same language as the note. Reply with the title only: no quotes, no trailing punctuation.\n\n<note>\n${body.slice(0, 4000)}\n</note>`,
+    })
+    if (!r.isAnswered) {
+      if (force) $.ui.toast('Claude could not write a title just now')
+      return
+    }
+    const title = (r.text.trim().split('\n')[0] ?? '').replace(/^["'#*\s]+|["'*.\s]+$/g, '').slice(0, 80)
+    if (title) await patchNote($, id, n => (force || !n.title ? { ...n, title } : n))
+  } catch {
+    if (force) $.ui.toast('Claude could not write a title just now')
+  }
+}
+
+async function summarize($: EngineInterface, list: Note[], view: View) {
+  if (list.length === 0) return
+  const { value: busy = '' } = await $.state.get(busyRef)
+  if (busy) return
+  const scope = view.tag ? `#${view.tag}` : view.notebook || view.project || 'all notebooks'
+  await $.state.set(busyRef, `Summarizing ${list.length} note${list.length === 1 ? '' : 's'} from ${scope}…`)
+  try {
+    const blocks = forModel(ordered(list), 60_000)
+    const r = await $.model.complete({
+      model: SMART_MODEL,
+      maxTokens: 1500,
+      system: 'You turn a person\'s saved notes into a clear, short digest they can act on.',
+      prompt: `Summarize these ${blocks.length} saved notes in Markdown, in the same language the notes mostly use. Start with 2-3 sentences on what they are about, then "Key points" as bullets, then "To do" as a checklist if any note implies work. Keep it under 300 words. Reply with the summary only.\n\n<notes>\n${blocks.join('\n\n')}\n</notes>`,
+    })
+    if (!r.isAnswered) {
+      $.ui.toast('Claude could not summarize just now. Try again.')
+      return
+    }
+    await addNote($, {
+      text: r.text.trim(),
+      kind: 'summary',
+      title: `Summary · ${scope} · ${stamp(new Date().toISOString()).slice(0, 10)}`,
+      notebook: view.notebook || INBOX,
+    })
+  } catch (err) {
+    $.ui.toast(`Summary failed: ${String(err)}`)
+  } finally {
+    await $.state.set(busyRef, '')
+  }
+}
+
+/** Answers a question from the notes alone. */
+async function answerFromNotes($: EngineInterface, question: string, list: Note[]) {
+  const blocks = forModel(rank(list, question), 50_000)
+  if (blocks.length === 0) return { answer: 'You have no notes yet.', count: 0 }
+  const r = await $.model.complete({
+    model: SMART_MODEL,
+    maxTokens: 1200,
+    system: 'You answer questions about a person\'s saved notes, using only those notes.',
+    prompt: `Answer the question below using only these saved notes. Reply in the language of the question, in short Markdown. Name the notes you used by title or date. If the notes don't hold the answer, say so plainly and say what is closest.\n\n<notes>\n${blocks.join('\n\n')}\n</notes>\n\n<question>\n${question}\n</question>`,
+  })
+  if (!r.isAnswered) throw new Error('Claude could not answer just now')
+  return { answer: r.text.trim(), count: blocks.length }
+}
+
+async function runAsk($: EngineInterface, question: string) {
+  const q = question.trim()
+  if (q === '') return
+  await $.state.set(askRef, { question: q, answer: '', count: 0, isBusy: true })
+  try {
+    const { answer, count } = await answerFromNotes($, q, await read($, notes))
+    await $.state.set(askRef, { question: q, answer, count, isBusy: false })
+  } catch (err) {
+    await $.state.set(askRef, { question: q, answer: `⚠️ ${String(err)}`, count: 0, isBusy: false })
+  }
+}
+
+// ============================================================================
+// Open: back to where the note was taken
+// ============================================================================
+
+async function openNote($: EngineInterface, note: Note, surface: RenderSurface) {
+  if (note.sessionId === (await $.session.id())) {
+    if (!note.rowId) {
+      $.ui.toast('This note is from this chat (its exact message was not recorded)')
+      return
+    }
+    try {
+      const moved = await $.ui.scroll({ to: { requestId: note.rowId }, block: 'center' })
+      $.ui.toast(moved.deny ? 'That message is no longer on screen in this chat' : 'Jumped to the message')
+    } catch {
+      $.ui.toast('Could not scroll to that message')
+    }
+    return
+  }
+
+  if (surface === 'terminal' && note.sessionId) {
+    try {
+      const loaded = await $.session.load({ id: note.sessionId })
+      if (loaded.skip) $.ui.toast(`Could not open that chat: ${loaded.skip}`)
+    } catch (err) {
+      $.ui.toast(`Could not open that chat: ${String(err)}`)
+    }
+    return
+  }
+
+  if (note.hostSessionId && DESKTOP_SESSION.test(note.hostSessionId)) {
+    const url = `claude://code/continue?session=${note.hostSessionId}`
+    const { platform } = await $.session.info()
+    const argv =
+      platform === 'macos' ? ['open', url]
+        : platform === 'windows' ? ['cmd', '/c', 'start', '', url]
+          : ['xdg-open', url]
+    try {
+      const { exitCode } = await $.process.run(argv, { timeoutMs: 10_000 })
+      $.ui.toast(exitCode === 0 ? 'Opening the chat this note came from' : 'Could not open that chat')
+    } catch (err) {
+      $.ui.toast(`Could not open that chat: ${String(err)}`)
+    }
+    return
+  }
+
+  if (note.kind === 'link') {
+    const href = /\]\((\S+?)\)/.exec(note.text)?.[1]
+    if (href) {
+      $.ui.toast(`Link: ${href}`)
+      return
+    }
+  }
+  $.ui.toast(`This note has no chat to go back to${note.cwd ? ` (it came from ${folderName(note.cwd)})` : ''}`)
+}
+
+// ============================================================================
+// Hooks
+// ============================================================================
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    await $.command.register({
+      name: 'note',
+      description: 'Add a note: /note [@Notebook] [!] text — #tags work; no text saves your selection',
+    })
+    await $.command.register({ name: 'notes', description: 'Open the Notes pane' })
+    await $.command.register({ name: 'notes-ask', description: 'Ask a question your saved notes can answer' })
+    await $.command.register({ name: 'notes-export', description: 'Export notes as Markdown with front matter (Obsidian, Notion)' })
+    await $.command.register({ name: 'notes-backup', description: 'Save a JSON backup of all notes' })
+    await $.command.register({ name: 'notes-restore', description: 'Restore notes from a backup: /notes-restore [path] (latest when left out)' })
+
+    // Claude's own tools; the pane and commands work without them.
+    try {
+    await $.tool.register({
+      name: TOOL_SEARCH,
+      title: 'Search notes',
+      description:
+        'Search the notes the person saved with the chat-notes mod (text, code, replies and comments they kept from earlier chats). Use it when they ask about their notes, about something they saved, noted or decided earlier, or say "my notes". Returns the matching notes, newest first.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          query: { type: 'string', description: 'Words to look for; empty lists the newest notes' },
+          notebook: { type: 'string', description: 'Only this notebook (e.g. Inbox, Work, Ideas, Learning)' },
+          tag: { type: 'string', description: 'Only notes with this #tag, without the #' },
+          limit: { type: 'number', description: 'Most notes to return, 1-50; default 15' },
+        },
+      },
+      isReadOnly: true,
+      isConcurrencySafe: true,
+      isDeferred: false,
+    })
+    await $.tool.register({
+      name: TOOL_ADD,
+      title: 'Add note',
+      description:
+        'Save a note to the person\'s notes (the chat-notes mod). Use it only when they ask you to save, note or remember something in their notes. Write the note in Markdown; #tags in the text become tags.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: 'The note, in Markdown' },
+          title: { type: 'string', description: 'A short title' },
+          notebook: { type: 'string', description: 'Notebook to file it in; default Inbox' },
+          remember: { type: 'boolean', description: 'True when they want it kept in mind in every future chat' },
+        },
+        required: ['text'],
+      },
+      isDeferred: false,
+    })
+    } catch (err) {
+      $.ui.toast(`Notes: Claude's note tools could not be added (${String(err)}); the pane still works`)
+    }
+
+    const list = await syncFromStore($)
+    if (list.length > 0) await writeMarkdown($, list)
+    void autoBackup($)
+    syncTimer?.cancel()
+    syncTimer = $.clock.every(SYNC_EVERY_MS, () => void pullFileEdits($))
+
+    return next(e)
+  })
+
+  // ---- the model's tools ----
+
+  // A RegExp: these tools are this mod's own, so no build's tool list names them yet.
+  on('tool.run', { tool: /^mcp__chat-notes__search_notes$/ }, async ($, e) => {
+    const input = e as unknown as { query?: string; notebook?: string; tag?: string; limit?: number }
+    const limit = Math.min(50, Math.max(1, Math.round(input.limit ?? 15)))
+    let list = asNotes(await $.store.get(STORE_NOTES))
+    if (input.notebook) list = list.filter(n => notebookOf(n).toLowerCase() === input.notebook?.toLowerCase())
+    if (input.tag) list = list.filter(n => tagsOf(n).includes((input.tag ?? '').replace(/^#/, '').toLowerCase()))
+    const query = input.query?.trim() ?? ''
+    const found = query ? rankHits(list, query) : ordered(list)
+    const top = found.slice(0, limit)
+    const text = list.length === 0
+      ? 'The person has no notes yet.'
+      : top.length === 0
+        ? `No notes match "${query}". The newest notes:\n\n${forModel(ordered(list).slice(0, 5), 20_000).join('\n\n')}`
+        : `${top.length} of ${list.length} notes:\n\n${forModel(top, 40_000).join('\n\n')}`
+    return { result: { count: top.length }, content: [{ type: 'text', text }] }
+  })
+
+  on('tool.run', { tool: /^mcp__chat-notes__add_note$/ }, async ($, e) => {
+    const input = e as unknown as { text?: string; title?: string; notebook?: string; remember?: boolean }
+    if (!input.text?.trim()) return { result: { isSaved: false }, content: [{ type: 'text', text: 'Nothing saved: text is empty.' }] }
+    const notebook = input.notebook?.trim() ? await addNotebook($, input.notebook) : undefined
+    const note = await addNote($, {
+      text: input.text,
+      kind: 'manual',
+      ...(input.title ? { title: input.title } : {}),
+      ...(notebook ? { notebook } : {}),
+      ...(input.remember ? { remember: true } : {}),
+    })
+    const text = note ? `Saved note ${note.id} in ${note.notebook}.` : 'Nothing saved.'
+    return { result: { isSaved: Boolean(note) }, content: [{ type: 'text', text }] }
+  })
+
+  // ---- remembered notes reach every new chat ----
+
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    const kept = ordered(asNotes(await $.store.get(STORE_NOTES)).filter(n => n.remember))
+    const lines = [
+      '# Saved notes',
+      `The person keeps notes with the chat-notes mod. When they ask about their notes or something they saved earlier, call mcp__${PLUGIN}__${TOOL_SEARCH}. When they ask you to save something to their notes, call mcp__${PLUGIN}__${TOOL_ADD}.`,
+    ]
+    if (kept.length > 0) {
+      lines.push('', 'They asked you to keep these notes in mind in every conversation:', '<remembered_notes>', ...forModel(kept, REMEMBER_BUDGET), '</remembered_notes>')
+    }
+    return { sections: [...composed.sections, { id: `${PLUGIN}:notes`, text: lines.join('\n'), scope: 'session' }] }
+  })
+
+  // ---- commands ----
+
+  on('command.run', { command: 'notes' }, async $ => {
+    await pullFileEdits($)
+    await writeMarkdown($, await syncFromStore($))
+    await $.ui.open({ id: PANE, title: TITLE })
+    return { text: `Notes opened. Markdown files: ${await mdDir($)}/` }
+  })
+
+  on('command.run', { command: 'note' }, async ($, e) => {
+    const typed = e.args.trim()
+    if (typed !== '') {
+      const books = await loadNotebooks($)
+      const quick = parseQuickAdd(typed, books)
+      if (quick.text === '') return { text: 'Nothing to add after the notebook name.' }
+      const notebook = quick.notebook && quick.isNewNotebook ? await addNotebook($, quick.notebook) : quick.notebook
+      const note = await addNote($, { text: quick.text, kind: 'manual', ...(notebook ? { notebook } : {}), ...(quick.pinned ? { pinned: true } : {}) })
+      return { text: `Added to ${note?.notebook ?? 'notes'}${quick.pinned ? ', pinned' : ''}.` }
+    }
+    const selected = await $.ui.selection()
+    if (!selected?.text?.trim()) {
+      return { text: 'Nothing to add. Type /note [@Notebook] [!] <text>, or select text first and run /note.' }
+    }
+    const note = await addNote($, { text: selected.text, kind: 'text', ...(selected.requestId ? { rowId: selected.requestId } : {}) })
+    return { text: `Added to ${note?.notebook ?? 'notes'}.` }
+  })
+
+  on('command.run', { command: 'notes-ask' }, async ($, e) => {
+    const q = e.args.trim()
+    if (q === '') {
+      await $.state.set(askRef, { question: '', answer: '', count: 0, isBusy: false })
+      await $.ui.open({ id: PANE, title: TITLE, focus: true })
+      return { text: 'Type your question in the Notes pane.' }
+    }
+    await $.ui.open({ id: PANE, title: TITLE })
+    await runAsk($, q)
+    const { value: ask } = await $.state.get(askRef)
+    return { text: ask?.answer ?? 'No answer.' }
+  })
+
+  on('command.run', { command: 'notes-export' }, async $ => {
+    const { dir, count } = await exportNotes($)
+    return { text: `Exported ${count} notes to ${dir}/ — one Markdown file per note with front matter, ready for Obsidian (open the folder as a vault) or Notion (Import → Markdown).` }
+  })
+
+  on('command.run', { command: 'notes-backup' }, async $ => {
+    const { path, count } = await backup($)
+    return { text: `Backed up ${count} notes to ${path}` }
+  })
+
+  on('command.run', { command: 'notes-restore' }, async ($, e) => {
+    const path = e.args.trim() || (await latestBackup($))
+    if (!path) return { text: `No backup found in ${await mdDir($)}/Backups/` }
+    try {
+      const { added, total } = await restore($, path)
+      return { text: `Restored ${added} of ${total} notes from ${path} (notes you already have were left as they are).` }
+    } catch (err) {
+      return { text: `Could not restore from ${path}: ${String(err)}` }
+    }
+  })
+
+  // ---- capture ----
+
+  // Remember each reply block's text as it draws, for "Save this reply".
+  on('ui.render', { component: 'AssistantMessage' }, ($, e, next) => {
+    if (!e.props.isSummary && e.props.text.trim()) remember(e.requestId, e.props.text)
+    return next(e)
+  })
+
+  // Desktop: the right-click menu.
+  on('ui.render', { component: 'ContextMenu' }, async ($, e, next) => {
+    const selected = e.props.selection?.text?.trim()
+    const code = e.props.code?.text?.trim()
+    const link = e.props.link
+    const row = e.props.row
+    const reply = row?.component === 'AssistantMessage' ? replies.get(row.requestId) : undefined
+    if (!selected && !code && !reply && !link) return next(e)
+
+    const rowId = e.props.selection?.requestId ?? row?.requestId
+    const ids = rowId ? { rowId } : {}
+    const notebook = await currentNotebook($)
+    const { Box, Button, Text } = $.ui.resolve(e)
+    const linkLabel = link ? (link.text?.trim() || link.href) : ''
+
+    return (
+      <Box flexDirection="column">
+        {selected ? (
+          <Button key="add-note" onPress={() => addNote($, { text: selected, kind: 'text', ...ids })}>
+            📝 Add to notes <Text dimColor>{notebook}</Text>
+          </Button>
+        ) : null}
+        {selected ? (
+          <Button key="add-note-comment" onPress={() => composeNew($, { text: selected, kind: 'text', ...ids })}>
+            ✍️ Add to notes with comment…
+          </Button>
+        ) : null}
+        {!selected && code ? (
+          <Button key="add-code-note" onPress={() => addNote($, { text: fence(code), kind: 'code', ...ids })}>
+            🧩 Save code snippet <Text dimColor>{notebook}</Text>
+          </Button>
+        ) : null}
+        {!selected && code ? (
+          <Button key="add-code-comment" onPress={() => composeNew($, { text: fence(code), kind: 'code', ...ids })}>
+            ✍️ Save snippet with comment…
+          </Button>
+        ) : null}
+        {link ? (
+          <Button
+            key="add-link"
+            onPress={() => addNote($, { text: `[${linkLabel.replace(/[[\]]/g, '')}](${link.href})`, title: linkLabel.slice(0, 80), kind: 'link', ...ids })}
+          >
+            🔗 Save link to notes
+          </Button>
+        ) : null}
+        {reply ? (
+          <Button key="add-reply" onPress={() => addNote($, { text: reply, kind: 'reply', ...(row ? { rowId: row.requestId } : {}) })}>
+            💬 Save this whole reply to notes
+          </Button>
+        ) : null}
+      </Box>
+    )
+  })
+
+  // ------------------------------------------------------------------------
+  // The pane
+  // ------------------------------------------------------------------------
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button, Input, Select, Markdown } = $.ui.resolve(e)
+    const list = await read($, notes)
+    const { value: books = DEFAULT_NOTEBOOKS } = await $.state.get(notebooksRef)
+    const { value: storedView } = await $.state.get(viewRef)
+    const view: View = { ...DEFAULT_VIEW, ...(storedView ?? {}) }
+    const { value: composer = null } = await $.state.get(composerRef)
+    const { value: menuFor = '' } = await $.state.get(menuRef)
+    const { value: expanded = [] } = await $.state.get(expandedRef)
+    const { value: undo = null } = await $.state.get(undoRef)
+    const { value: busy = '' } = await $.state.get(busyRef)
+    const { value: confirmClear = false } = await $.state.get(confirmRef)
+    const { value: ask = null } = await $.state.get(askRef)
+    const { value: isToolsOpen = false } = await $.state.get(toolsRef)
+    const here = await $.session.id()
+    const now = new Date()
+    const isFocused = e.props.isFocused
+
+    const setView = (patch: Partial<View>) => update($, viewRef, v => ({ ...DEFAULT_VIEW, ...(v ?? {}), ...patch }))
+    const allBooks = [...new Set([...books, ...list.map(notebookOf)])]
+    const projects = [...new Set(list.map(n => folderName(n.cwd)).filter((p): p is string => Boolean(p)))].sort()
+    const countIn = (b: string) => list.filter(n => notebookOf(n) === b).length
+    const shown = ordered(list).filter(n => matches(n, view, here))
+    const filtered = JSON.stringify({ ...view, query: view.query.trim() }) !== JSON.stringify(DEFAULT_VIEW)
+
+    // ---- header ----
+
+    const header = (
+      <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
+        <Box flexDirection="row" gap={1} alignItems="center">
+          <Text size="heading" weight="bold">📝 Notes</Text>
+          <Text dimColor size="caption">{list.length} saved</Text>
+        </Box>
+        <Box flexDirection="row" gap={1}>
+          <Button key="new-note" variant="primary" hotkey="n" onPress={() => composeNew($, { kind: 'manual' })}>
+            ＋ New
+          </Button>
+          {list.length > 0 ? (
+            <Button key="ask-open" hotkey="a" onPress={() => $.state.set(askRef, ask ? null : { question: '', answer: '', count: 0, isBusy: false })}>
+              🔎 Ask
+            </Button>
+          ) : null}
+          {list.length > 0 ? (
+            <Button key="summarize" hotkey="s" onPress={() => summarize($, shown, view)} dimColor={shown.length === 0 || busy !== ''}>
+              ✨ Summarize{filtered ? ` ${shown.length}` : ''}
+            </Button>
+          ) : null}
+        </Box>
+      </Box>
+    )
+
+    // ---- filters ----
+
+    const toolbar = (
+      <Box flexDirection="column" gap={1} marginTop={1}>
+        <Input
+          key="search"
+          placeholder="🔍 Search notes, #tags, projects…"
+          value={view.query}
+          submitLabel="search"
+          onInput={query => void setView({ query })}
+          onSubmit={query => void setView({ query })}
+        />
+        <Box flexDirection="row" gap={1} flexWrap="wrap">
+          <Select
+            key="notebook-filter"
+            value={view.notebook || ALL}
+            options={[
+              { value: ALL, label: `📚 All notebooks (${list.length})` },
+              ...allBooks.map(b => ({ value: b, label: `📒 ${b} (${countIn(b)})` })),
+              { value: NEW_NOTEBOOK, label: '＋ New notebook…' },
+            ]}
+            onSelect={value => {
+              if (value === NEW_NOTEBOOK) {
+                void openComposer($, { mode: 'new', text: '', comment: '', title: '', notebook: INBOX, kind: 'manual', isNamingNotebook: true })
+                return
+              }
+              void setView({ notebook: value === ALL ? '' : value })
+            }}
+          />
+          <Select
+            key="scope-filter"
+            value={view.scope}
+            options={[
+              { value: 'all', label: '💬 All chats' },
+              { value: 'chat', label: '📍 This chat' },
+              { value: 'pinned', label: '📌 Pinned' },
+              { value: 'remembered', label: '🧠 Remembered' },
+            ]}
+            onSelect={value => void setView({ scope: value as View['scope'] })}
+          />
+          {projects.length > 1 ? (
+            <Select
+              key="project-filter"
+              value={view.project || ALL}
+              options={[{ value: ALL, label: '📁 All projects' }, ...projects.map(p => ({ value: p, label: `📁 ${p}` }))]}
+              onSelect={value => void setView({ project: value === ALL ? '' : value })}
+            />
+          ) : null}
+          <Select
+            key="color-filter"
+            value={view.color || ALL}
+            options={[{ value: ALL, label: '🎨 Any color' }, ...COLORS.map(c => ({ value: c, label: `${COLOR_DOT[c]} ${c}` }))]}
+            onSelect={value => void setView({ color: isColor(value) ? value : '' })}
+          />
+          {view.tag ? (
+            <Button key="clear-tag" onPress={() => setView({ tag: '' })}>#{view.tag} ✕</Button>
+          ) : null}
+          {filtered ? (
+            <Button key="clear-filters" plain dimColor hotkey="r" onPress={() => $.state.set(viewRef, DEFAULT_VIEW)}>
+              Reset filters
+            </Button>
+          ) : null}
+        </Box>
+      </Box>
+    )
+
+    // ---- bars and cards above the list ----
+
+    const busyBar = busy ? (
+      <Box marginTop={1} paddingX={1} borderStyle="round" borderColor="claude">
+        <Text color="claude">✨ {busy}</Text>
+      </Box>
+    ) : null
+
+    const undoBar = undo ? (
+      <Box marginTop={1} paddingX={1} borderStyle="round" borderDimColor flexDirection="row" justifyContent="space-between" alignItems="center">
+        <Text>🗑 {undo.label}</Text>
+        <Box flexDirection="row" gap={1}>
+          <Button key="undo" variant="primary" hotkey="u" onPress={() => undoLast($)}>Undo</Button>
+          <Button key="undo-dismiss" plain dimColor onPress={() => $.state.set(undoRef, null)}>✕</Button>
+        </Box>
+      </Box>
+    ) : null
+
+    const askCard = ask ? (
+      <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderColor="suggestion" flexDirection="column" gap={1}>
+        <Box flexDirection="row" justifyContent="space-between">
+          <Text weight="semibold">🔎 Ask your notes</Text>
+          <Button key="ask-close" plain dimColor onPress={() => $.state.set(askRef, null)}>✕</Button>
+        </Box>
+        <Input
+          key="ask-question"
+          placeholder="e.g. What did I decide about deploys?"
+          autoFocus
+          value={ask.question}
+          submitLabel="ask"
+          onInput={question => void update($, askRef, a => (a ? { ...a, question } : a ?? null))}
+          onSubmit={question => runAsk($, question)}
+        />
+        {ask.isBusy ? <Text color="suggestion">Reading your notes…</Text> : null}
+        {ask.answer ? <Markdown key="ask-answer" text={ask.answer} /> : null}
+        {ask.answer && !ask.isBusy ? (
+          <Box flexDirection="row" gap={1}>
+            <Text dimColor size="caption">From {ask.count} note{ask.count === 1 ? '' : 's'}</Text>
+            <Button
+              key="ask-save"
+              onPress={async () => {
+                await addNote($, { text: ask.answer, kind: 'answer', title: ask.question.slice(0, 80) })
+                await $.state.set(askRef, null)
+              }}
+            >
+              Save as note
+            </Button>
+          </Box>
+        ) : null}
+      </Box>
+    ) : null
+
+    const composerCard = composer ? (
+      <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderColor="claude" flexDirection="column" gap={1}>
+        {composer.isNamingNotebook ? (
+          <Box flexDirection="column" gap={1}>
+            <Text weight="semibold">📒 New notebook</Text>
+            <Input
+              key="notebook-name"
+              placeholder="Name, e.g. Project X"
+              autoFocus
+              submitLabel="create"
+              onSubmit={async value => {
+                const name = await addNotebook($, value)
+                if (!name) return
+                await $.state.set(composerRef, null)
+                await setView({ notebook: name })
+                $.ui.toast(`Notebook “${name}” ready`)
+              }}
+            />
+            <Button key="notebook-cancel" plain dimColor onPress={() => $.state.set(composerRef, null)}>Cancel</Button>
+          </Box>
+        ) : (
+          <Box flexDirection="column" gap={1}>
+            <Text weight="semibold">
+              {composer.mode === 'edit' ? '✏️ Edit note' : composer.text && composer.kind !== 'manual' ? '✍️ Add with comment' : '✍️ New note'}
+            </Text>
+            <Input
+              key="composer-title"
+              label="Title"
+              placeholder="Optional — Claude writes one for long notes"
+              value={composer.title}
+              onInput={title => void editComposer($, { title })}
+              onSubmit={() => saveComposer($)}
+            />
+            {composer.mode === 'new' && composer.kind !== 'manual' ? (
+              <Box flexDirection="column" paddingLeft={1} borderStyle="single" borderDimColor>
+                <Markdown text={clip(composer.kind === 'code' ? fence(composer.text) : composer.text)} dimColor />
+              </Box>
+            ) : (
+              <Input
+                key="composer-text"
+                label={composer.mode === 'edit' ? 'Note' : undefined}
+                placeholder="Write your note… (#tags work)"
+                rows={5}
+                autoFocus
+                value={composer.text}
+                onInput={text => void editComposer($, { text })}
+                onSubmit={() => saveComposer($)}
+              />
+            )}
+            {composer.kind !== 'manual' || composer.mode === 'edit' ? (
+              <Input
+                key="composer-comment"
+                label="Comment"
+                placeholder="Your thoughts on it… (#tags work)"
+                rows={3}
+                autoFocus={composer.mode === 'new' ? true : undefined}
+                value={composer.comment}
+                onInput={comment => void editComposer($, { comment })}
+                onSubmit={() => saveComposer($)}
+              />
+            ) : null}
+            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+              <Select
+                key="composer-notebook"
+                label="Notebook"
+                value={composer.notebook}
+                options={allBooks.map(b => ({ value: b, label: `📒 ${b}` }))}
+                onSelect={notebook => void editComposer($, { notebook })}
+              />
+              <Button key="composer-save" variant="primary" onPress={() => saveComposer($)}>
+                {composer.mode === 'edit' ? 'Save changes' : 'Save note'}
+              </Button>
+              <Button key="composer-cancel" plain dimColor onPress={() => $.state.set(composerRef, null)}>Cancel</Button>
+            </Box>
+          </Box>
+        )}
+      </Box>
+    ) : null
+
+    // ---- one note ----
+
+    const card = (note: Note) => {
+      const id = note.id
+      const tags = tagsOf(note)
+      const body = bodyOf(note)
+      const long = isLong(body)
+      const open = expanded.includes(id)
+      const isMenu = menuFor === id
+      const meta = [
+        `${KIND_ICON[note.kind ?? 'text']} ${notebookOf(note)}`,
+        folderName(note.cwd),
+        ago(note.at, now),
+        note.sessionId === here ? 'this chat' : undefined,
+        note.updatedAt ? 'edited' : undefined,
+      ].filter(Boolean).join(' · ')
+      const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : '', note.pinned ? '📌' : ''].join('')
+      const border = note.color ? COLOR_THEME[note.color] : note.pinned ? 'warning' : undefined
+
+      return (
+        <Box
+          key={`card-${id}`}
+          flexDirection="column"
+          marginTop={1}
+          paddingX={1}
+          borderStyle="round"
+          borderDimColor={!border}
+          borderColor={border}
+          hover={{ borderColor: 'claude' }}
+        >
+          <Box flexDirection="row" justifyContent="space-between">
+            <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
+            {badges ? <Text size="caption">{badges}</Text> : null}
+          </Box>
+          {note.title ? <Text weight="semibold">{note.title}</Text> : null}
+          {note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
+          <Markdown key={`body-${id}`} text={long && !open ? clip(body) : body} dimColor={!!note.comment} />
+          {long ? (
+            <Button
+              key={`more-${id}`}
+              plain
+              dimColor
+              onPress={() => update($, expandedRef, ids => (open ? (ids ?? []).filter(x => x !== id) : [...(ids ?? []), id]))}
+            >
+              {open ? '▲ Show less' : '▼ Show more'}
+            </Button>
+          ) : null}
+          {tags.length > 0 ? (
+            <Box flexDirection="row" gap={1} flexWrap="wrap">
+              {tags.map(t => (
+                <Button key={`tag-${id}-${t}`} plain onPress={() => setView({ tag: t })}>#{t}</Button>
+              ))}
+            </Box>
+          ) : null}
+          <Box flexDirection="row" gap={1} marginTop={1}>
+            <Button key={`open-${id}`} onPress={press => openNote($, note, press.surface)}>↗ Open</Button>
+            <Button
+              key={`copy-${id}`}
+              onPress={press =>
+                $.ui.copy({ text: plainOf(note), surface: press.surface })
+                  .then(r => $.ui.toast(r.isCopied ? 'Copied' : 'Copy failed'))
+              }
+            >
+              ⧉ Copy
+            </Button>
+            <Button key={`menu-${id}`} plain dimColor={!isMenu} onPress={() => $.state.set(menuRef, isMenu ? '' : id)}>
+              {isMenu ? '✕ Close' : '⋯ More'}
+            </Button>
+          </Box>
+          {isMenu ? (
+            <Box flexDirection="column" gap={1} marginTop={1} paddingTop={1} borderStyle="single" borderDimColor>
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
+                <Button key={`edit-${id}`} onPress={() => composeEdit($, note)}>✏️ Edit</Button>
+                <Button key={`ask-${id}`} onPress={() => $.prompt.fill({ text: `${quote(plainOf(note))}\n\n`, mode: 'insert' })}>
+                  💬 Use in prompt
+                </Button>
+                <Button key={`pin-${id}`} onPress={() => patchNote($, id, n => ({ ...n, pinned: !n.pinned }))}>
+                  {note.pinned ? '📌 Unpin' : '📌 Pin'}
+                </Button>
+                <Button key={`remember-${id}`} onPress={() => toggleRemember($, note)}>
+                  {note.remember ? '🧠 Stop remembering' : '🧠 Remember in every chat'}
+                </Button>
+                <Button
+                  key={`title-${id}`}
+                  onPress={async () => {
+                    $.ui.toast('Claude is writing a title…')
+                    await autoTitle($, id, true)
+                  }}
+                >
+                  ✨ {note.title ? 'New title' : 'Add title'}
+                </Button>
+                <Button key={`delete-${id}`} onPress={() => deleteNotes($, new Set([id]), 'Note deleted')}>🗑 Delete</Button>
+              </Box>
+              <Box flexDirection="row" gap={1} flexWrap="wrap">
+                <Select
+                  key={`move-${id}`}
+                  label="Move to"
+                  value={notebookOf(note)}
+                  options={allBooks.map(b => ({ value: b, label: `📒 ${b}` }))}
+                  onSelect={notebook =>
+                    patchNote($, id, n => ({ ...n, notebook })).then(() => $.ui.toast(`Moved to ${notebook}`))
+                  }
+                />
+                <Select
+                  key={`color-${id}`}
+                  label="Color"
+                  value={note.color ?? 'none'}
+                  options={[{ value: 'none', label: '⚪ none' }, ...COLORS.map(c => ({ value: c, label: `${COLOR_DOT[c]} ${c}` }))]}
+                  onSelect={value =>
+                    patchNote($, id, n => {
+                      const next = { ...n }
+                      if (isColor(value)) next.color = value
+                      else delete next.color
+                      return next
+                    })
+                  }
+                />
+              </Box>
+            </Box>
+          ) : null}
+        </Box>
+      )
+    }
+
+    // Pinned first, then by day.
+    const sections: { name: string; items: Note[] }[] = []
+    for (const n of shown) {
+      const name = n.pinned ? 'Pinned' : groupOf(n.at, now)
+      const last = sections[sections.length - 1]
+      if (last?.name === name) last.items.push(n)
+      else sections.push({ name, items: [n] })
+    }
+
+    const emptyState =
+      list.length === 0 ? (
+        <Box flexDirection="column" marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderDimColor gap={1}>
+          <Text weight="semibold">Save anything from your chats</Text>
+          <Text dimColor>1. Select text in a reply, right-click → 📝 Add to notes</Text>
+          <Text dimColor>2. Right-click a reply → 💬 Save this whole reply; code → 🧩 Save snippet; a link → 🔗 Save link</Text>
+          <Text dimColor>3. Or type /note @Work #idea your text — or ask Claude to "save this to my notes"</Text>
+        </Box>
+      ) : shown.length === 0 ? (
+        <Box marginTop={1}>
+          <Text dimColor>No notes match these filters.</Text>
+        </Box>
+      ) : null
+
+    const tools = isToolsOpen ? (
+      <Box flexDirection="row" gap={1} flexWrap="wrap" marginTop={1}>
+        <Button
+          key="export"
+          onPress={async () => {
+            const { dir, count } = await exportNotes($)
+            $.ui.toast(`Exported ${count} notes to ${dir}`)
+          }}
+        >
+          ⤓ Export for Obsidian / Notion
+        </Button>
+        <Button
+          key="backup"
+          onPress={async () => {
+            const { path, count } = await backup($)
+            $.ui.toast(`Backed up ${count} notes to ${path}`)
+          }}
+        >
+          💾 Back up now
+        </Button>
+        <Button
+          key="restore"
+          onPress={async () => {
+            const path = await latestBackup($)
+            if (!path) {
+              $.ui.toast('No backup found yet')
+              return
+            }
+            try {
+              const { added, total } = await restore($, path)
+              $.ui.toast(added === 0 ? `Nothing to restore: all ${total} notes are here` : `Restored ${added} notes`)
+            } catch (err) {
+              $.ui.toast(`Restore failed: ${String(err)}`)
+            }
+          }}
+        >
+          ↺ Restore latest backup
+        </Button>
+        <Button
+          key="sync-now"
+          onPress={async () => {
+            const n = await pullFileEdits($)
+            if (n === 0) $.ui.toast('Markdown files and notes already match')
+          }}
+        >
+          ⇅ Sync files now
+        </Button>
+        <Button
+          key="clear-all"
+          dimColor={!confirmClear}
+          onPress={async () => {
+            if (!confirmClear) {
+              await $.state.set(confirmRef, true)
+              return
+            }
+            await $.state.set(confirmRef, false)
+            await deleteNotes($, new Set(shown.map(n => n.id)), filtered ? `${shown.length} notes deleted` : 'All notes deleted')
+          }}
+        >
+          {confirmClear ? `Press again to delete ${shown.length}` : filtered ? `🗑 Delete these ${shown.length}` : '🗑 Delete all'}
+        </Button>
+      </Box>
+    ) : null
+
+    const footer =
+      list.length > 0 ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Box flexDirection="row" justifyContent="space-between" flexWrap="wrap">
+            <Text dimColor size="caption">Files: ~/{MD_DIR}/</Text>
+            <Button key="tools" plain dimColor={!isToolsOpen} onPress={() => $.state.set(toolsRef, !isToolsOpen)}>
+              {isToolsOpen ? '✕ Close' : '⋯ Export, backup, sync'}
+            </Button>
+          </Box>
+          {tools}
+          {isFocused ? (
+            <Text dimColor size="caption">Keys: n new · a ask · s summarize · u undo · r reset filters · Esc back to chat</Text>
+          ) : null}
+        </Box>
+      ) : null
+
+    return (
+      <Box flexDirection="column">
+        {header}
+        {list.length > 0 ? toolbar : null}
+        {busyBar}
+        {undoBar}
+        {askCard}
+        {composerCard}
+        {emptyState}
+        {sections.map(s => (
+          <Box key={`section-${s.name}`} flexDirection="column" marginTop={1}>
+            <Text size="caption" weight="semibold" dimColor>{s.name.toUpperCase()} · {s.items.length}</Text>
+            {s.items.map(card)}
+          </Box>
+        ))}
+        {footer}
+      </Box>
+    )
+  })
+}

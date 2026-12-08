@@ -1,0 +1,41 @@
+# Changelog
+
+All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
+
+## 1.0.0 — 2026-12-08
+
+First public release.
+
+### Capture
+- Right-click selected text → **Add to notes**, or **Add to notes with comment…**
+- Right-click code → **Save code snippet**; a link → **Save link**; a reply → **Save this whole reply**
+- `/note` with quick-add syntax: `@Notebook`, `Notebook:`, `!` to pin, `#tags`
+- **＋ New** in the pane to write a note from scratch
+- Claude can save notes for you through the `add_note` tool
+
+### Organize
+- Notebooks (Inbox, Work, Ideas, Learning, plus your own)
+- `#tags` as clickable filter chips
+- Colors, pins, and filters by notebook, chat, project, color, pinned and remembered
+- Search across titles, comments, text, tags and projects
+- Edit any note; Undo after delete
+
+### Claude's help
+- Short titles written by Claude (Haiku) for long notes
+- **Summarize** the notes in view into a new summary note (Sonnet)
+- **Ask your notes**: answers drawn only from your notes, which you can save as a note
+- **Remember in every chat**: chosen notes go into the system prompt of new chats
+- `search_notes` tool so Claude can look things up in your notes mid-chat
+
+### Files
+- One Markdown file per notebook in `~/Documents/Claude Notes/`
+- Two-way sync: edits, new `## ` sections, deletions and moves in those files come back
+- Export one Markdown file per note with YAML front matter (Obsidian, Notion)
+- JSON backups (daily automatic, 14 kept) and restore
+
+### Interface
+- Card layout with groups (Pinned, Today, Yesterday, This week, Earlier)
+- Markdown and code rendering, "Show more" for long notes
+- Keyboard shortcuts in the pane: `n` `a` `s` `u` `r`
+- Note count in the status line
+- **Open** jumps back to the message in this chat, or opens the chat a note came from

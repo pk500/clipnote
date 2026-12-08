@@ -1,0 +1,150 @@
+# 📝 chat-notes
+
+**Notes for Claude Code.** Select anything in a chat, right-click, and it's saved: text, code, links or a whole reply. Notes live in a pane beside the chat, sorted into notebooks you can search, tag, color and pin. Claude can summarize them, answer questions from them, and keep the ones you choose in mind in every new chat. Every notebook is also a plain Markdown file you can edit in Obsidian, VS Code or any editor, and the edits come back.
+
+> A mod (hooks plugin) for Claude Code. The mods API is in early access, so behavior may change between Claude Code releases. Built and tested with Claude Code 2.1.335.
+
+<!-- Add a screenshot of the Notes pane here: ![The Notes pane](docs/screenshot.png) -->
+
+## Install
+
+At the prompt of a Claude Code session:
+
+```
+/plugin install chat-notes --marketplace pk500/chat-notes
+```
+
+Answer `y` to add the marketplace, then pick a scope (user scope makes it available in every session).
+
+From a shell:
+
+```bash
+claude plugin install chat-notes --marketplace pk500/chat-notes
+```
+
+Then open the pane with `/notes`.
+
+## Saving notes
+
+| How | What it saves |
+| --- | --- |
+| Select text → right-click → **📝 Add to notes** | The selection, into the notebook you're viewing (Inbox by default) |
+| Select text → right-click → **✍️ Add to notes with comment…** | The selection, plus your comment, title and notebook |
+| Right-click a code block → **🧩 Save code snippet** | The code, kept as a code block |
+| Right-click a link → **🔗 Save link** | The link with its text as the title |
+| Right-click a reply → **💬 Save this whole reply** | The whole reply block |
+| `/note your text` | Typed text (see quick add below) |
+| `/note` with nothing after it | The text you last selected (terminal, fullscreen mode) |
+| **＋ New** in the pane | A note you write from scratch |
+| Ask Claude: "save this to my notes" | Claude saves it with its `add_note` tool |
+
+The right-click menu is the desktop app's. In the terminal, use `/note`.
+
+### Quick add
+
+```
+/note @Work ! ship the invoice fix #billing
+```
+
+- `@Notebook` files the note in a notebook, and makes the notebook if it's new.
+- `Notebook:` at the start does the same for a notebook that already exists, so `ideas: dark mode` goes to Ideas. A word that isn't a notebook, as in `Note: …`, stays part of the text.
+- `!` pins it.
+- `#tags` anywhere in the text become tags.
+
+## The Notes pane
+
+- **Cards**, grouped as Pinned, Today, Yesterday, This week and Earlier. Each card shows its notebook, project, age and whether it came from this chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
+- **Search** across titles, comments, text, tags and project names.
+- **Filters**: notebook, this chat / all chats / pinned / remembered, project, color, and any `#tag` (click a tag on a card).
+- **On each card**: **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook and Color.
+- **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
+- **Undo** appears after a delete, including Delete all.
+- **⋯ Export, backup, sync** at the bottom holds the file tools.
+- **Keys**, while the pane has focus: `n` new note · `a` ask · `s` summarize · `u` undo · `r` reset filters · `Esc` back to the chat.
+- The status line shows how many notes you have (`📝 12 notes · 🧠 2`).
+
+## Claude's help
+
+| Feature | What it does | Model |
+| --- | --- | --- |
+| Titles | Writes a short title for notes over about 120 characters. **⋯ → ✨** writes a new one. | Haiku |
+| ✨ Summarize | Summarizes the notes in view (after filters) into a new note with key points and to-dos | Sonnet |
+| 🔎 Ask | Answers your question using only your notes, names the notes it used, and lets you save the answer | Sonnet |
+| `/notes-ask <question>` | Ask from the prompt; the answer prints in the chat | Sonnet |
+| 🧠 Remember in every chat | Puts the note in the system prompt of every new chat (up to about 8,000 characters across all remembered notes), and tells the current chat right away | — |
+| `search_notes` tool | Claude looks things up in your notes when you ask about something you saved | — |
+| `add_note` tool | Claude saves a note when you ask it to | — |
+
+These calls count toward your Claude usage like any other request.
+
+## Files
+
+Every notebook is written to `~/Documents/Claude Notes/<Notebook>.md`. Each note is a section:
+
+```markdown
+<!-- note:mabc123-x7k2p9 -->
+## 📝 Deploy checklist
+_2026-12-08 10:30 · from shop · 📌 pinned · #deploy_
+
+Build, test, tag the release, push the image.
+<!-- /note -->
+```
+
+**Two-way sync.** You can edit these files in any editor. Within about 10 seconds, and before any change made in Claude, the mod reads back:
+
+- changed titles (the `## ` line) and text
+- new `## Heading` sections, which become new notes
+- deleted sections, which delete those notes (**Undo** brings them back)
+- sections moved to another notebook's file
+- a new `<Name>.md` file, which becomes a new notebook
+
+The `<!-- note:… -->` markers tie a section to its note: leave them in place. The italic meta line under each heading is rewritten by the mod, so edits to it are ignored.
+
+**Export.** `/notes-export`, or **⤓ Export** in the pane, writes one Markdown file per note with YAML front matter (title, created, notebook, tags, project, pinned, color) to `~/Documents/Claude Notes/Export <date>/<Notebook>/`. Open that folder as an Obsidian vault, or use Notion's **Import → Markdown**.
+
+**Backups.** A JSON backup is saved automatically once a day to `~/Documents/Claude Notes/Backups/`, and the newest 14 automatic ones are kept. `/notes-backup` saves one by hand, and backups you make yourself are never pruned. `/notes-restore [path]` adds back the notes from a backup that are missing now (the newest backup when no path is given). Notes you already have are left as they are.
+
+## Commands
+
+| Command | Does |
+| --- | --- |
+| `/notes` | Open the Notes pane |
+| `/note [@Notebook] [!] text` | Add a note; with no text, add your selection |
+| `/notes-ask <question>` | Ask your notes |
+| `/notes-export` | Export for Obsidian / Notion |
+| `/notes-backup` | Save a JSON backup |
+| `/notes-restore [path]` | Restore missing notes from a backup |
+
+## Privacy
+
+- Notes are stored on your machine: in Claude Code's plugin store, and as Markdown and JSON files under `~/Documents/Claude Notes/`.
+- Notes are sent to Anthropic's API only when you use a Claude feature: a title, Summarize, Ask, Claude's `search_notes` tool, or notes you marked 🧠 Remember.
+- The mod makes no other network requests.
+
+## Limits
+
+- Text selection can't pop up a button by itself. Saving goes through the right-click menu or `/note`.
+- **Save this whole reply** works on replies that have been drawn on screen since the mod loaded.
+- **↗ Open** for a note from another desktop chat uses the app's `claude://code/continue` link. That chat opens, but it isn't scrolled to the message, and archived chats don't open.
+- A note saved with `/note typed text` has no message to scroll back to.
+- Turning 🧠 Remember on adds the note to *new* chats' system prompts. The current chat gets it as a message instead, because a running chat's system prompt is fixed.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short:
+
+```bash
+claude --plugin-dir .
+```
+
+```bash
+claude plugin validate .
+```
+
+```bash
+claude plugin test .
+```
+
+## License
+
+[MIT](LICENSE)

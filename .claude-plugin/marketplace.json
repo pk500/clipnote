@@ -1,0 +1,14 @@
+{
+  "name": "chat-notes",
+  "description": "chat-notes: save and organize notes from your Claude Code chats.",
+  "owner": {
+    "name": "Pankaj Kumar"
+  },
+  "plugins": [
+    {
+      "name": "chat-notes",
+      "source": "./",
+      "description": "Notes for Claude Code: save text, code, links and whole replies from your chats into notebooks you can search, tag, summarize and ask questions of."
+    }
+  ]
+}

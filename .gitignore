@@ -1,0 +1,14 @@
+# Written by Claude Code when it loads the mod (API types for your editor)
+.claude-plugin/types/
+
+# OS and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Logs and installs
+*.log
+node_modules/

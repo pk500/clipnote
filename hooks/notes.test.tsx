@@ -1,0 +1,436 @@
+import type { On } from 'claude-code'
+import { expect, mock, test } from 'claude-code/testing'
+
+const MENU = { plugin: 'chat-notes', component: 'ContextMenu' } as const
+const PANE = {
+  plugin: 'chat-notes',
+  component: 'Pane',
+  requestId: 'chat-notes',
+  props: {
+    title: 'Notes',
+    isFocused: true,
+    bodyColumns: 60,
+    placement: 'dock',
+    scroll: { offset: 0, bodyRows: 40 },
+    view: {},
+  },
+} as const
+const DIR = '/Users/demo/Documents/Claude Notes'
+
+let files: Record<string, string> = {}
+const ran: string[] = []
+const filled: string[] = []
+const toasts: string[] = []
+const asked: string[] = []
+const appended: string[] = []
+let status: string | undefined
+
+// Stands for the engine beneath the mod.
+const engine = (on: On, stored?: Record<string, unknown>) => {
+  files = {}
+  mock.store(on, stored)
+  mock.clock(on, { now: Date.now() })
+  mock.env(on, { HOME: '/Users/demo', CLAUDE_CODE_HOST_SESSION_ID: 'local_abc-123' })
+  on('session.id', () => ({ value: 'sess-1' }))
+  on('session.cwd', () => ({ value: '/Users/demo/projects/shop' }))
+  on('session.info', () => ({ value: { transcriptPath: '', platform: 'macos' } }))
+  on('fs.write', (_, e) => {
+    files[e.path] = e.text
+    return { value: undefined }
+  })
+  on('fs.read', ((_: unknown, e: { path: string }) =>
+    e.path in files ? { value: files[e.path] } : { deny: 'ENOENT' }) as never)
+  on('fs.exists', (_, e) => ({ value: e.path in files }))
+  on('fs.remove', (_, e) => {
+    delete files[e.path]
+    return { value: undefined }
+  })
+  on('fs.list', ((_: unknown, e: { path?: string }) => {
+    const dir = `${e.path ?? ''}/`
+    const names = new Map<string, 'file' | 'dir'>()
+    for (const p of Object.keys(files)) {
+      if (!p.startsWith(dir)) continue
+      const rest = p.slice(dir.length)
+      const [head, ...more] = rest.split('/')
+      names.set(head ?? '', more.length > 0 ? 'dir' : 'file')
+    }
+    if (names.size === 0) return { deny: 'ENOENT' }
+    return { value: [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) }
+  }) as never)
+  on('process.run', (_, e) => {
+    ran.push(e.argv.join(' '))
+    return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+  })
+  on('prompt.fill', (_, e) => {
+    filled.push(e.text)
+    return { isFilled: true, text: e.text, cursor: e.text.length }
+  })
+  on('model.complete', ((_: unknown, e: { prompt: string }) => {
+    asked.push(e.prompt)
+    const text = e.prompt.startsWith('Write a title')
+      ? 'Deploy checklist for shop'
+      : e.prompt.startsWith('Answer the question')
+        ? 'You decided to deploy on Fridays.'
+        : 'Summary body #summary'
+    return { value: { isAnswered: true, text, usage: { inputTokens: 1, outputTokens: 1 }, model: 'haiku' } }
+  }) as never)
+  on('session.append', ((_: unknown, e: { message: { content: { text: string }[] } }, next: (e: unknown) => unknown) => {
+    appended.push(e.message.content.map(b => b.text).join(''))
+    return next(e)
+  }) as never)
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }))
+  on('tool.register', ((_: unknown, e: { name: string }) => ({ value: { tool: `mcp__chat-notes__${e.name}` } })) as never)
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('ui.status', ((_: unknown, e: { text?: string }) => {
+    status = e.text
+    return { value: undefined }
+  }) as never)
+  on('ui.toast', (_, e) => {
+    toasts.push(String(e.text ?? ''))
+    return { value: undefined }
+  })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+}
+
+type Found = { text: string; key: string | undefined }
+type Mounted = { findAll: (q: { type?: string; key?: string }) => Promise<Found[]> }
+const shownText = async (ui: Mounted) =>
+  [...(await ui.findAll({ type: 'Text' })), ...(await ui.findAll({ type: 'Markdown' }))].map(t => t.text).join('\n')
+const keys = async (ui: Mounted) => (await ui.findAll({ type: 'Button' })).map(b => b.key ?? '')
+const idOf = async (ui: Mounted, prefix: string) =>
+  (await keys(ui)).find(k => k.startsWith(prefix))?.slice(prefix.length) ?? ''
+const run = (args: Record<string, unknown>) => args as never
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') =>
+  $.session.start({ cwd: '/', surface, isInteractive: true })
+
+// ---------------------------------------------------------------------------
+
+test('right-click → Add to notes makes a card; Delete has Undo; status counts', async ($, on) => {
+  engine(on)
+  await start($)
+  const menu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { selection: { text: ' remember this ', requestId: 'row-1' } } })
+  expect(await keys(menu)).toEqual(['add-note', 'add-note-comment'])
+  await menu.press({ key: 'add-note' })
+  await menu.unmount()
+  expect(status).toBe('📝 1 note')
+
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const pane = await $.ui.mount({ ...PANE, surface })
+    const text = await shownText(pane)
+    expect(text).toContain('remember this')
+    expect(text).toContain('Inbox · shop · just now · this chat')
+    expect(text).toContain('TODAY · 1')
+    expect(text).toContain('Keys: n new')
+    await pane.unmount()
+  }
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const id = await idOf(pane, 'open-')
+  await pane.press({ key: `menu-${id}` })
+  await pane.press({ key: `delete-${id}` })
+  expect(await shownText(pane)).toContain('Note deleted')
+  await pane.press({ key: 'undo' })
+  expect(await shownText(pane)).toContain('remember this')
+  await pane.unmount()
+})
+
+test('code, links and whole replies get their own rows', async ($, on) => {
+  engine(on)
+  await start($)
+  const reply = await $.ui.mount({
+    plugin: 'chat-notes',
+    surface: 'desktop',
+    component: 'AssistantMessage',
+    requestId: 'reply-7',
+    props: { text: 'Run **npm test** before you deploy.', isFirstOfReply: true },
+  })
+  await reply.unmount()
+
+  const codeMenu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { code: { text: 'npm run build', isBlock: true } } })
+  expect(await keys(codeMenu)).toEqual(['add-code-note', 'add-code-comment'])
+  await codeMenu.press({ key: 'add-code-note' })
+  await codeMenu.unmount()
+
+  const linkMenu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { link: { href: 'https://docs.example.com/deploy', text: 'Deploy docs' } } })
+  expect(await keys(linkMenu)).toEqual(['add-link'])
+  await linkMenu.press({ key: 'add-link' })
+  await linkMenu.unmount()
+
+  const replyMenu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { row: { component: 'AssistantMessage', requestId: 'reply-7' } } })
+  expect(await keys(replyMenu)).toEqual(['add-reply'])
+  await replyMenu.press({ key: 'add-reply' })
+  await replyMenu.unmount()
+
+  const inbox = files[`${DIR}/Inbox.md`] ?? ''
+  expect(inbox).toContain('## 🧩')
+  expect(inbox).toContain('```\nnpm run build\n```')
+  expect(inbox).toContain('## 🔗 Deploy docs')
+  expect(inbox).toContain('[Deploy docs](https://docs.example.com/deploy)')
+  expect(inbox).toContain('## 💬')
+  expect(inbox).toContain('Run **npm test** before you deploy.')
+})
+
+test('Add with comment opens the composer; #tags become filter chips', async ($, on) => {
+  engine(on)
+  await start($)
+  const menu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { selection: { text: 'Use pnpm, not npm' } } })
+  await menu.press({ key: 'add-note-comment' })
+  await menu.unmount()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shownText(pane)).toContain('Add with comment')
+  await pane.input({ key: 'composer-comment', text: 'Team rule #tooling', kind: 'change' })
+  await pane.press({ key: 'composer-save' })
+
+  const text = await shownText(pane)
+  expect(text).toContain('Team rule #tooling')
+  expect(text).toContain('> Use pnpm, not npm')
+  const id = await idOf(pane, 'open-')
+  await pane.press({ key: `tag-${id}-tooling` })
+  expect(await keys(pane)).toContain('clear-tag')
+  await pane.unmount()
+})
+
+test('/note quick add: @notebook, Notebook:, ! pins, new notebooks', async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run(run({ command: 'note', args: '@Work ! ship the invoice fix #billing' }))
+  await $.command.run(run({ command: 'note', args: 'ideas: dark mode for the pane' }))
+  await $.command.run(run({ command: 'note', args: '@Recipes dal makhani' }))
+  await $.command.run(run({ command: 'note', args: 'Note: plain text stays whole' }))
+
+  expect(files[`${DIR}/Work.md`]).toContain('ship the invoice fix #billing')
+  expect(files[`${DIR}/Work.md`]).toContain('📌 pinned')
+  expect(files[`${DIR}/Ideas.md`]).toContain('dark mode for the pane')
+  expect(files[`${DIR}/Recipes.md`]).toContain('dal makhani')
+  expect(files[`${DIR}/Inbox.md`]).toContain('Note: plain text stays whole')
+})
+
+test('search, pin, color, project filter, edit, move and Use in prompt', async ($, on) => {
+  engine(on, {
+    notes: [
+      { id: 'other', text: 'blog post idea', at: '2026-12-01T10:00:00.000Z', cwd: '/x/blog' },
+    ],
+  })
+  await start($)
+  await $.command.run(run({ command: 'note', args: 'alpha idea' }))
+  await $.command.run(run({ command: 'note', args: 'beta idea' }))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ids = (await keys(pane)).filter(k => k.startsWith('open-')).map(k => k.slice(5))
+  const [beta, alpha] = ids as [string, string]
+
+  await pane.input({ key: 'search', text: 'alpha', kind: 'change' })
+  expect(await shownText(pane)).not.toContain('beta idea')
+  await pane.press({ key: 'clear-filters' })
+
+  await pane.select({ key: 'project-filter', value: 'blog' })
+  expect(await shownText(pane)).toContain('blog post idea')
+  expect(await shownText(pane)).not.toContain('alpha idea')
+  await pane.press({ key: 'clear-filters' })
+
+  await pane.press({ key: `menu-${alpha}` })
+  await pane.press({ key: `pin-${alpha}` })
+  expect(await shownText(pane)).toContain('PINNED · 1')
+
+  await pane.select({ key: `color-${alpha}`, value: 'red' })
+  await pane.select({ key: 'color-filter', value: 'red' })
+  expect(await shownText(pane)).toContain('alpha idea')
+  expect(await shownText(pane)).not.toContain('beta idea')
+  await pane.press({ key: 'clear-filters' })
+
+  await pane.select({ key: `move-${alpha}`, value: 'Work' })
+  expect(await shownText(pane)).toContain('Work · shop')
+
+  await pane.press({ key: `edit-${alpha}` })
+  await pane.input({ key: 'composer-text', text: 'alpha idea, refined', kind: 'change' })
+  await pane.press({ key: 'composer-save' })
+  expect(await shownText(pane)).toContain('alpha idea, refined')
+
+  filled.length = 0
+  await pane.press({ key: `menu-${beta}` })
+  await pane.press({ key: `ask-${beta}` })
+  expect(filled).toEqual(['> beta idea\n\n'])
+  await pane.unmount()
+
+  expect(files[`${DIR}/Work.md`]).toContain('alpha idea, refined')
+  expect(files[`${DIR}/Work.md`]).toContain('🔴 red')
+})
+
+test('long notes get a title from Claude; Summarize files a summary note', async ($, on) => {
+  engine(on)
+  await start($)
+  const long = 'Steps: '.concat('build, test, tag the release, push the image. '.repeat(5))
+  await $.command.run(run({ command: 'note', args: long }))
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'summarize' })
+  expect(asked.some(p => p.startsWith('Write a title'))).toBe(true)
+  const text = await shownText(pane)
+  expect(text).toContain('Deploy checklist for shop')
+  expect(text).toContain('Summary · all notebooks')
+  expect(text).toContain('Summary body')
+  await pane.unmount()
+})
+
+test('Ask your notes answers from the notes and can save the answer', async ($, on) => {
+  engine(on, { notes: [{ id: 'd', text: 'We deploy on Fridays #deploy', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'ask-open' })
+  await pane.input({ key: 'ask-question', text: 'When do we deploy?' })
+  expect(asked.at(-1)).toContain('We deploy on Fridays')
+  expect(await shownText(pane)).toContain('You decided to deploy on Fridays.')
+  await pane.press({ key: 'ask-save' })
+  expect(files[`${DIR}/Inbox.md`]).toContain('## 🔎 When do we deploy?')
+  await pane.unmount()
+})
+
+test('Remember in every chat: tells this chat and adds the note to new chats\' prompt', async ($, on) => {
+  engine(on, { notes: [{ id: 'r', text: 'Always answer in Hinglish', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'menu-r' })
+  await pane.press({ key: 'remember-r' })
+  expect(appended.at(-1)).toContain('Always answer in Hinglish')
+  expect(status).toBe('📝 1 note · 🧠 1')
+  await pane.unmount()
+
+  const composed = await $.prompt.compose(run({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })) as unknown as { sections: { id: string; text: string }[] }
+  const section = composed.sections.find(s => s.id === 'chat-notes:notes')
+  expect(section?.text).toContain('<remembered_notes>')
+  expect(section?.text).toContain('Always answer in Hinglish')
+})
+
+test('Claude can search and add notes through its tools', async ($, on) => {
+  engine(on, { notes: [{ id: 's', text: 'Stripe keys live in 1Password', title: 'Where secrets live', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const found = await $.tool.call(run({ tool: 'mcp__chat-notes__search_notes', query: 'stripe' }))
+  expect(JSON.stringify(found)).toContain('Stripe keys live in 1Password')
+
+  await $.tool.call(run({ tool: 'mcp__chat-notes__add_note', text: 'Rotate keys monthly', notebook: 'Security' }))
+  expect(files[`${DIR}/Security.md`]).toContain('Rotate keys monthly')
+})
+
+test('edits in the Markdown files come back: text, new sections, deletes', async ($, on) => {
+  engine(on, {
+    notes: [
+      { id: 'k1', text: 'keep me', at: '2026-12-07T10:00:00.000Z', notebook: 'Work' },
+      { id: 'k2', text: 'delete me', at: '2026-12-07T11:00:00.000Z', notebook: 'Work' },
+    ],
+  })
+  await start($)
+  const path = `${DIR}/Work.md`
+  const original = files[path] ?? ''
+  expect(original).toContain('<!-- note:k1 -->')
+
+  // The person edits the file in their editor.
+  const edited = original
+    .replace('keep me', 'keep me, edited in Obsidian')
+    .replace(/<!-- note:k2 -->[\s\S]*?<!-- \/note -->\n/, '')
+    .concat('\n## Groceries\n\nmilk, eggs #home\n')
+  files[path] = edited
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'tools' })
+  await pane.press({ key: 'sync-now' })
+  const text = await shownText(pane)
+  expect(text).toContain('keep me, edited in Obsidian')
+  expect(text).toContain('milk, eggs #home')
+  expect(text).not.toContain('delete me')
+  expect(text).toContain('1 note removed in the Markdown files')
+  expect(toasts.some(t => t.startsWith('Synced 3 changes'))).toBe(true)
+  // The file is rewritten in the mod's own form, so the new section now has its marker.
+  expect((files[path] ?? '').match(/<!-- note:/g)?.length).toBe(2)
+  await pane.unmount()
+})
+
+test('export writes one Markdown file per note with front matter; backup and restore', async ($, on) => {
+  engine(on, { notes: [{ id: 'e1', text: 'export me #x', title: 'Export test', at: '2026-12-07T10:00:00.000Z', notebook: 'Ideas' }] })
+  await start($)
+  await $.command.run(run({ command: 'notes-export', args: '' }))
+  const exported = Object.entries(files).find(([p]) => p.includes('/Export ') && p.endsWith('/Ideas/2026-12-07 Export test.md'))
+  expect(exported?.[1]).toContain('title: "Export test"')
+  expect(exported?.[1]).toContain('tags: ["x"]')
+  expect(exported?.[1]).toContain('notebook: "Ideas"')
+
+  await $.command.run(run({ command: 'notes-backup', args: '' }))
+  const backupPath = Object.keys(files).find(p => p.startsWith(`${DIR}/Backups/notes-`) && !p.endsWith('-auto.json'))
+  expect(backupPath).toBeDefined()
+
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const id = await idOf(pane, 'open-')
+  await pane.press({ key: `menu-${id}` })
+  await pane.press({ key: `delete-${id}` })
+  await pane.press({ key: 'undo-dismiss' })
+  expect(await shownText(pane)).not.toContain('export me')
+  await pane.unmount()
+
+  await $.command.run(run({ command: 'notes-restore', args: backupPath ?? '' }))
+  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await shownText(again)).toContain('export me')
+  await again.unmount()
+})
+
+test('a new notebook can be made from the filter', async ($, on) => {
+  engine(on, { notes: [{ id: 'x', text: 'seed', at: '2026-12-01T10:00:00.000Z' }] })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.select({ key: 'notebook-filter', value: '__new__' })
+  await pane.input({ key: 'notebook-name', text: 'Project X' })
+  expect(toasts).toContain('Notebook “Project X” ready')
+  expect(await shownText(pane)).toContain('No notes match these filters.')
+  await pane.unmount()
+})
+
+test('Open on a note from another desktop chat opens that chat', async ($, on) => {
+  engine(on, {
+    notes: [{ id: 'n1', text: 'old idea', at: '2026-12-07T10:00:00.000Z', sessionId: 'sess-OTHER', hostSessionId: 'local_other-9', cwd: '/x/blog' }],
+  })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  ran.length = 0
+  await pane.press({ key: 'open-n1' })
+  expect(ran).toEqual(['open claude://code/continue?session=local_other-9'])
+  await pane.unmount()
+})
+
+test('notes from earlier versions still show, in Inbox', async ($, on) => {
+  engine(on, { notes: [{ id: 'a', text: 'from yesterday', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const text = await shownText(pane)
+  expect(text).toContain('from yesterday')
+  expect(text).toContain('📝 Inbox')
+  await pane.unmount()
+})
+
+test('an older version\'s file (no markers) is rewritten, never read as deletes or new notes', async ($, on) => {
+  engine(on, { notes: [{ id: 'o1', text: 'old note', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const path = `${DIR}/Inbox.md`
+  files[path] = '# Inbox\n\n_1 note · written by the chat-notes mod._\n\n## 📝 2026-12-07 10:00\n\n_2026-12-07 10:00_\n\nold note\n\n---\n'
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'tools' })
+  await pane.press({ key: 'sync-now' })
+  expect(toasts).toContain('Markdown files and notes already match')
+  expect((await shownText(pane)).match(/old note/g)?.length).toBe(1)
+  expect(files[path]).toContain('<!-- note:o1 -->')
+  await pane.unmount()
+})
+
+test('a new notebook file made by hand is read in', async ($, on) => {
+  engine(on, { notes: [{ id: 'z', text: 'seed', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  files[`${DIR}/Recipes.md`] = '# Recipes\n\n## Dal makhani\n\nSoak overnight. #food\n'
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await pane.press({ key: 'tools' })
+  await pane.press({ key: 'sync-now' })
+  const text = await shownText(pane)
+  expect(text).toContain('Dal makhani')
+  expect(text).toContain('Recipes · ')
+  await pane.unmount()
+})
