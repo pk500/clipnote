@@ -1251,7 +1251,7 @@ export const register: Register = on => {
     const header = (
       <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
         <Box flexDirection="row" gap={1} alignItems="center">
-          <Text size="heading" weight="bold">📝 Notes</Text>
+          <Text size="heading" weight="bold">📎 Clipnote</Text>
           <Text dimColor size="caption">{list.length} saved</Text>
         </Box>
         <Box flexDirection="row" gap={1}>

@@ -4,7 +4,9 @@
 
 > A mod (hooks plugin) for Claude Code. The mods API is in early access, so behavior may change between Claude Code releases. Built and tested with Claude Code 2.1.335.
 
-<!-- Add a screenshot of the Clipnote pane here: ![The Clipnote pane](docs/screenshot.png) -->
+![Right-click a selection to save it; the Clipnote pane sits beside the chat](docs/screenshot.png)
+
+<sub>Mock-up of the Clipnote pane with sample notes.</sub>
 
 ## Install
 
