@@ -309,9 +309,12 @@ test('Claude can search and add notes through its tools', async ($, on) => {
   engine(on, { notes: [{ id: 's', text: 'Stripe keys live in 1Password', title: 'Where secrets live', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
   const found = await $.tool.call(run({ tool: 'mcp__clipnote__search_notes', query: 'stripe' }))
-  expect(JSON.stringify(found)).toContain('Stripe keys live in 1Password')
+  // An MCP tool's result must be text (or content blocks): an object is refused by the engine.
+  expect(typeof (found as { result?: unknown }).result).toBe('string')
+  expect((found as { result: string }).result).toContain('Stripe keys live in 1Password')
 
-  await $.tool.call(run({ tool: 'mcp__clipnote__add_note', text: 'Rotate keys monthly', notebook: 'Security' }))
+  const saved = await $.tool.call(run({ tool: 'mcp__clipnote__add_note', text: 'Rotate keys monthly', notebook: 'Security' }))
+  expect(typeof (saved as { result?: unknown }).result).toBe('string')
   expect(files[`${DIR}/Security.md`]).toContain('Rotate keys monthly')
 })
 

@@ -1062,12 +1062,12 @@ export const register: Register = on => {
       : top.length === 0
         ? `No notes match "${query}". The newest notes:\n\n${forModel(ordered(list).slice(0, 5), 20_000).join('\n\n')}`
         : `${top.length} of ${list.length} notes:\n\n${forModel(top, 40_000).join('\n\n')}`
-    return { result: { count: top.length }, content: [{ type: 'text', text }] }
+    return { result: text }
   })
 
   on('tool.run', { tool: /^mcp__clipnote__add_note$/ }, async ($, e) => {
     const input = e as unknown as { text?: string; title?: string; notebook?: string; remember?: boolean }
-    if (!input.text?.trim()) return { result: { isSaved: false }, content: [{ type: 'text', text: 'Nothing saved: text is empty.' }] }
+    if (!input.text?.trim()) return { result: 'Nothing saved: text is empty.' }
     const notebook = input.notebook?.trim() ? await addNotebook($, input.notebook) : undefined
     const note = await addNote($, {
       text: input.text,
@@ -1077,7 +1077,7 @@ export const register: Register = on => {
       ...(input.remember ? { remember: true } : {}),
     })
     const text = note ? `Saved note ${note.id} in ${note.notebook}.` : 'Nothing saved.'
-    return { result: { isSaved: Boolean(note) }, content: [{ type: 'text', text }] }
+    return { result: text }
   })
 
   // ---- remembered notes reach every new chat ----
