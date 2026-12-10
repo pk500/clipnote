@@ -42,6 +42,15 @@ Then open the Clipnote pane with `/notes`.
 
 The right-click menu is the desktop app's. In the terminal, use `/note`.
 
+### Finding it again from the chat
+
+Select text you saved before and right-click:
+
+- **↗ Open the chat it was saved in** opens the chat the note came from, or scrolls to the message when it's this chat.
+- **📎 Show in Clipnote** opens the pane on that note, shown in full.
+
+On text that isn't in a note, **📎 Show this chat's notes** opens the pane on this chat.
+
 ### Quick add
 
 ```
@@ -64,6 +73,7 @@ The right-click menu is the desktop app's. In the terminal, use `/note`.
 - **Cards** show their label, notebook, project, age and chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
 - **Search** across titles, comments, text, labels, tags and project names.
 - **Filters**: chat, notebook, label (also pinned, remembered, no label), project, color and tag.
+- **Click a note's title or its top line** to open the chat it came from.
 - **On each card**: **🏷 Label…**, **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook, Label, Color and Add tags.
 - **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
 - **Undo** appears after a delete, including Delete all.

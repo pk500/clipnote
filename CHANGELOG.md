@@ -2,6 +2,11 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.2.0 — 2026-12-11
+
+- Right-click text you saved before: **↗ Open the chat it was saved in** and **📎 Show in Clipnote**; on other text, **📎 Show this chat's notes**
+- Click a note's title or top line in the pane to open the chat it came from
+
 ## 1.1.0 — 2026-12-11
 
 - **Each chat keeps its own notes**: the pane opens on this chat; switch to all chats or any other chat by name. Chats are named after their first prompt, and can be renamed.

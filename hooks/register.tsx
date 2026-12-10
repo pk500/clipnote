@@ -511,6 +511,39 @@ const chatTitleOf = (prompt: string) => {
   return line.length > 60 ? `${line.slice(0, 59)}…` : line
 }
 
+/** A chat's name: its first prompt or the name given, else its project and the time of its first note. */
+const chatLabel = (chats: Record<string, Chat>, list: Note[], id: string, here: string) => {
+  if (chats[id]?.title) return chats[id]?.title ?? ''
+  const first = list.filter(n => n.sessionId === id).sort((a, b) => a.at.localeCompare(b.at))[0]
+  return first ? `${folderName(first.cwd) ?? 'Chat'} · ${stamp(first.at).slice(5)}` : id === here ? 'This chat' : 'A chat'
+}
+
+const squash = (text: string) => text.replace(/[`*_>#~-]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** The newest note that holds this text, or that this text holds. */
+const noteHolding = (list: Note[], text: string) => {
+  const wanted = squash(text)
+  if (wanted.length < 6) return undefined
+  return [...list]
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .find(n => {
+      const kept = squash(plainOf(n))
+      return kept.includes(wanted) || (kept.length >= 12 && wanted.includes(kept))
+    })
+}
+
+/** Opens the pane on one note (searched for, shown in full), or on this chat's notes. */
+async function showInPane($: EngineInterface, note?: Note) {
+  if (note) {
+    const key = (note.title ?? plainOf(note).split('\n').find(l => l.trim() !== '') ?? '').trim().slice(0, 40)
+    await update($, viewRef, (v): View => ({ ...viewOf(v), chat: '', notebook: '', status: '', tag: '', project: '', color: '', query: key }))
+    await update($, expandedRef, ids => [...new Set([...(ids ?? []), note.id])])
+  } else {
+    await update($, viewRef, v => ({ ...viewOf(v), chat: HERE, query: '' }))
+  }
+  await $.ui.open({ id: PANE, title: TITLE, focus: true })
+}
+
 async function loadLabels($: EngineInterface) {
   labelCache = [...BUILTIN_LABELS, ...asLabels(await $.store.get(STORE_LABELS))]
   const { value: drawn } = await $.state.get(labelsRef)
@@ -1472,6 +1505,13 @@ export const register: Register = on => {
     const { Box, Button, Text } = $.ui.resolve(e)
     const linkLabel = link ? (link.text?.trim() || link.href) : ''
 
+    // Text that is already in a note: go to where it was saved, or find it in the pane.
+    const all = await read($, notes)
+    const saved = selected ? noteHolding(all, selected) : code ? noteHolding(all, code) : undefined
+    const here = await $.session.id()
+    const { value: chats = {} } = await $.state.get(chatsRef)
+    const savedIn = saved?.sessionId ? chatLabel(chats, all, saved.sessionId, here) : undefined
+
     return (
       <Box flexDirection="column">
         {selected ? (
@@ -1505,6 +1545,21 @@ export const register: Register = on => {
         {reply ? (
           <Button key="add-reply" onPress={() => addNote($, { text: reply, kind: 'reply', ...(row ? { rowId: row.requestId } : {}) })}>
             💬 Save this whole reply to notes
+          </Button>
+        ) : null}
+        {saved ? (
+          <Button key="open-source-chat" onPress={press => openNote($, saved, press.surface)}>
+            {saved.sessionId === here ? '↗ Go to where it was saved' : '↗ Open the chat it was saved in'}
+            <Text dimColor>{saved.sessionId === here ? 'this chat' : clipLine(savedIn ?? 'notes made in the files', 50)}</Text>
+          </Button>
+        ) : null}
+        {saved ? (
+          <Button key="show-in-clipnote" onPress={() => showInPane($, saved)}>
+            📎 Show in Clipnote <Text dimColor>{clipLine(saved.title ?? plainOf(saved).replace(/\s+/g, ' '), 50)}</Text>
+          </Button>
+        ) : selected ? (
+          <Button key="show-chat-notes" onPress={() => showInPane($)}>
+            📎 Show this chat's notes
           </Button>
         ) : null}
       </Box>
@@ -1548,11 +1603,7 @@ export const register: Register = on => {
     const shown = ordered(list).filter(n => matches(n, view, here))
     const chatIds: string[] = []
     for (const n of ordered(list)) if (n.sessionId && !chatIds.includes(n.sessionId)) chatIds.push(n.sessionId)
-    const chatName = (id: string) => {
-      if (chats[id]?.title) return chats[id]?.title ?? ''
-      const first = [...list].filter(n => n.sessionId === id).sort((a, b) => a.at.localeCompare(b.at))[0]
-      return first ? `${folderName(first.cwd) ?? 'Chat'} · ${stamp(first.at).slice(5)}` : id === here ? 'This chat' : 'A chat'
-    }
+    const chatName = (id: string) => chatLabel(chats, list, id, here)
     const countWhere = (test: (n: Note) => boolean) => list.filter(test).length
     const hereCount = countWhere(n => n.sessionId === here)
     const fileCount = countWhere(n => !n.sessionId)
@@ -1897,7 +1948,9 @@ export const register: Register = on => {
           hover={{ borderColor: 'claude' }}
         >
           <Box flexDirection="row" justifyContent="space-between">
-            <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
+            <Button key={`meta-open-${id}`} plain dimColor onPress={press => openNote($, note, press.surface)}>
+              <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
+            </Button>
             {label || badges ? (
               <Text size="caption">
                 {label ? <Text weight="semibold">{labelText(label)}</Text> : null}
@@ -1906,7 +1959,11 @@ export const register: Register = on => {
               </Text>
             ) : null}
           </Box>
-          {note.title ? <Text weight="semibold">{note.title}</Text> : null}
+          {note.title ? (
+            <Button key={`title-open-${id}`} plain onPress={press => openNote($, note, press.surface)}>
+              <Text weight="semibold">{note.title}</Text>
+            </Button>
+          ) : null}
           {note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
           <Markdown key={`body-${id}`} text={long && !open ? clip(body) : body} dimColor={!!note.comment} />
           {long ? (

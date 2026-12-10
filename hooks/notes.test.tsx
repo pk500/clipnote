@@ -120,7 +120,7 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
   engine(on)
   await start($)
   const menu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { selection: { text: ' remember this ', requestId: 'row-1' } } })
-  expect(await keys(menu)).toEqual(['add-note', 'add-note-comment'])
+  expect(await keys(menu)).toEqual(['add-note', 'add-note-comment', 'show-chat-notes'])
   await menu.press({ key: 'add-note' })
   await menu.unmount()
   expect(status).toBe('📝 1 note')
@@ -575,4 +575,33 @@ test('labels: built-in and new ones, from the card, /note +label and Claude; fil
   expect(found.result).toContain('login breaks on Safari')
   expect(found.result).not.toContain('runbook')
   expect(files[`${DIR}/Inbox.md`]).toContain('🐞 Fix me')
+})
+
+test('right-click on text already saved: open the chat it was saved in, or show it in Clipnote; titles open too', async ($, on) => {
+  engine(on, {
+    notes: [{
+      id: 'pay', title: 'Rollout plan', text: 'Ship behind a feature flag, then go to 50% and 100%.',
+      at: '2026-12-07T10:00:00.000Z', sessionId: 'sess-2', hostSessionId: 'local_pay-chat',
+    }],
+    chats: { 'sess-2': { title: 'Payments rollout', at: '2026-12-07T09:00:00.000Z' } },
+  })
+  await start($)
+  const menu = await $.ui.mount({ ...MENU, surface: 'desktop', props: { selection: { text: 'feature flag, then go to 50%' } } })
+  expect(await keys(menu)).toEqual(['add-note', 'add-note-comment', 'open-source-chat', 'show-in-clipnote'])
+  expect(await shownText(menu)).toContain('Payments rollout')
+  await menu.press({ key: 'open-source-chat' })
+  expect(ran.at(-1)).toBe('open claude://code/continue?session=local_pay-chat')
+
+  await menu.press({ key: 'show-in-clipnote' })
+  await menu.unmount()
+  const pane = await openPane($, 'desktop', false)
+  expect(await shownText(pane)).toContain('Ship behind a feature flag')
+
+  ran.length = 0
+  await pane.press({ key: 'title-open-pay' })
+  expect(ran.at(-1)).toBe('open claude://code/continue?session=local_pay-chat')
+  ran.length = 0
+  await pane.press({ key: 'meta-open-pay' })
+  expect(ran.at(-1)).toBe('open claude://code/continue?session=local_pay-chat')
+  await pane.unmount()
 })
