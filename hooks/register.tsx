@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-code'
 
-import type { Composer, Note, NoteColor, NoteKind, View } from '../types'
+import type { Chat, Composer, Label, Note, NoteColor, NoteKind, View } from '../types'
 
 // ============================================================================
 // Constants and state
@@ -17,6 +17,22 @@ const STORE_SYNC_LOCK = 'syncLock' // $.store: ms time a session started reading
 const MD_DIR = 'Documents/Clipnote' // under the home folder
 const LEGACY_MD_DIR = 'Documents/Claude Notes' // where the mod kept its files when it was called chat-notes
 const EXAMPLE_TAG = 'example'
+const STORE_LABELS = 'labels' // $.store: the labels the person made
+const STORE_CHATS = 'chats' // $.store: chat names by session id
+const HERE = 'here'
+const FROM_FILES = '__files__'
+const NO_LABEL = '__none__'
+const ONLY_PINNED = '__pinned__'
+const ONLY_REMEMBERED = '__remembered__'
+const NEW_LABEL = '__new_label__'
+const BUILTIN_LABELS: Label[] = [
+  { id: 'todo', name: 'To do', icon: '☐' },
+  { id: 'doing', name: 'In progress', icon: '🔄' },
+  { id: 'fixme', name: 'Fix me', icon: '🐞' },
+  { id: 'idea', name: 'Idea', icon: '💡' },
+  { id: 'question', name: 'Question', icon: '❓' },
+  { id: 'done', name: 'Done', icon: '✅' },
+]
 const DEFAULT_NOTEBOOKS = ['Inbox', 'Work', 'Ideas', 'Learning']
 const INBOX = 'Inbox'
 const NEW_NOTEBOOK = '__new__'
@@ -47,8 +63,31 @@ const confirmRef = { plugin: 'clipnote', key: 'confirmClear' } as const
 const askRef = { plugin: 'clipnote', key: 'ask' } as const
 const toolsRef = { plugin: 'clipnote', key: 'isToolsOpen' } as const
 const guideRef = { plugin: 'clipnote', key: 'isGuideOpen' } as const
+const labelsRef = { plugin: 'clipnote', key: 'labels' } as const
+const chatsRef = { plugin: 'clipnote', key: 'chats' } as const
+const namingRef = { plugin: 'clipnote', key: 'naming' } as const
 
-const DEFAULT_VIEW: View = { notebook: '', scope: 'all', tag: '', query: '', project: '', color: '' }
+// The labels as last loaded: the Markdown files and Claude's tools name them too.
+let labelCache: Label[] = BUILTIN_LABELS
+const labelOf = (n: Note) => (n.status ? labelCache.find(l => l.id === n.status) : undefined)
+const labelText = (l: Label) => `${l.icon} ${l.name}`
+/** A label named by id or name, any case and spacing: "fixme", "Fix me", "in-progress". */
+const findLabel = (raw: string, labels: Label[] = labelCache) => {
+  const key = raw.trim().toLowerCase().replace(/[\s_-]+/g, '')
+  if (key === '') return undefined
+  return labels.find(l => l.id.toLowerCase().replace(/[\s_-]+/g, '') === key || l.name.toLowerCase().replace(/[\s_-]+/g, '') === key)
+}
+
+const DEFAULT_VIEW: View = { notebook: '', scope: 'all', chat: HERE, status: '', groupBy: 'day', tag: '', query: '', project: '', color: '' }
+
+/** A stored view, with 1.0's scope moved to the chat and label filters. */
+const viewOf = (stored: Partial<View> | null | undefined): View => {
+  const v: View = { ...DEFAULT_VIEW, ...(stored ?? {}) }
+  if (v.scope === 'chat') return { ...v, scope: 'all', chat: HERE }
+  if (v.scope === 'pinned') return { ...v, scope: 'all', status: ONLY_PINNED }
+  if (v.scope === 'remembered') return { ...v, scope: 'all', status: ONLY_REMEMBERED }
+  return v
+}
 
 // The text of each assistant reply block as the transcript drew it, by row id,
 // so "Save this reply" can file the whole block. Lost on reload; refilled as rows draw.
@@ -123,6 +162,7 @@ const tagsOf = (n: Note) => {
   const source = n.kind === 'code' ? (n.comment ?? '') : `${n.comment ?? ''}\n${n.title ?? ''}\n${n.text}`
   const found = new Set<string>()
   for (const m of source.matchAll(TAG)) found.add((m[1] ?? '').toLowerCase())
+  for (const t of n.tags ?? []) found.add(t.toLowerCase())
   found.delete('')
   return [...found]
 }
@@ -185,7 +225,7 @@ const safeFile = (name: string) =>
   name.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '-').replace(/^\.+/, '').trim().slice(0, 80) || INBOX
 
 const haystack = (n: Note) =>
-  [n.title, n.comment, n.text, folderName(n.cwd), notebookOf(n), ...tagsOf(n).map(t => `#${t}`)]
+  [n.title, n.comment, n.text, folderName(n.cwd), notebookOf(n), labelOf(n)?.name, ...tagsOf(n).map(t => `#${t}`)]
     .join('\n')
     .toLowerCase()
 
@@ -194,6 +234,13 @@ const matches = (n: Note, view: View, here: string) => {
   if (view.scope === 'chat' && n.sessionId !== here) return false
   if (view.scope === 'pinned' && !n.pinned) return false
   if (view.scope === 'remembered' && !n.remember) return false
+  if (view.chat === HERE && n.sessionId !== here) return false
+  if (view.chat === FROM_FILES && n.sessionId) return false
+  if (view.chat && view.chat !== HERE && view.chat !== FROM_FILES && n.sessionId !== view.chat) return false
+  if (view.status === NO_LABEL && n.status) return false
+  if (view.status === ONLY_PINNED && !n.pinned) return false
+  if (view.status === ONLY_REMEMBERED && !n.remember) return false
+  if (view.status && !view.status.startsWith('__') && n.status !== view.status) return false
   if (view.tag && !tagsOf(n).includes(view.tag)) return false
   if (view.project && folderName(n.cwd) !== view.project) return false
   if (view.color && n.color !== view.color) return false
@@ -227,7 +274,7 @@ const forModel = (list: Note[], budget: number) => {
   for (const n of list) {
     const tags = tagsOf(n)
     const block = [
-      `<note id="${n.id}" notebook="${notebookOf(n)}" date="${stamp(n.at)}"${n.title ? ` title="${n.title.replace(/"/g, "'")}"` : ''}${tags.length ? ` tags="${tags.join(' ')}"` : ''}${n.cwd ? ` project="${folderName(n.cwd)}"` : ''}>`,
+      `<note id="${n.id}" notebook="${notebookOf(n)}" date="${stamp(n.at)}"${n.title ? ` title="${n.title.replace(/"/g, "'")}"` : ''}${tags.length ? ` tags="${tags.join(' ')}"` : ''}${labelOf(n) ? ` label="${labelOf(n)?.name}"` : ''}${n.cwd ? ` project="${folderName(n.cwd)}"` : ''}>`,
       plainOf(n),
       '</note>',
     ].join('\n')
@@ -245,7 +292,14 @@ const parseQuickAdd = (raw: string, books: string[]) => {
   let notebook: string | undefined
   let isNewNotebook = false
   let pinned = false
-  for (let i = 0; i < 3; i++) {
+  let label: string | undefined
+  for (let i = 0; i < 4; i++) {
+    const plus = /^\+(\p{L}\S{0,29})\s+/u.exec(rest)
+    if (plus && !label) {
+      label = plus[1] ?? ''
+      rest = rest.slice(plus[0].length)
+      continue
+    }
     const at = /^@(\S{1,40})\s+/u.exec(rest)
     if (at && !notebook) {
       const name = at[1] ?? ''
@@ -270,7 +324,7 @@ const parseQuickAdd = (raw: string, books: string[]) => {
     }
     break
   }
-  return { text: rest.trim(), notebook, isNewNotebook, pinned }
+  return { text: rest.trim(), notebook, isNewNotebook, pinned, label }
 }
 
 // ---------- the Markdown files, both ways ----------
@@ -287,6 +341,7 @@ const notebookMarkdown = (name: string, list: Note[]) =>
       const tags = tagsOf(n)
       const meta = [
         stamp(n.at),
+        labelOf(n) ? labelText(labelOf(n) as Label) : '',
         folderName(n.cwd) ? `from ${folderName(n.cwd)}` : '',
         n.pinned ? '📌 pinned' : '',
         n.remember ? '🧠 remembered' : '',
@@ -420,6 +475,83 @@ async function loadNotebooks($: EngineInterface) {
   const names = stored.length > 0 ? stored : DEFAULT_NOTEBOOKS
   await $.state.set(notebooksRef, names)
   return names
+}
+
+// ---------- labels, tags and chats ----------
+
+const isLabel = (v: unknown): v is Label =>
+  !!v && typeof v === 'object' && typeof (v as Label).id === 'string' && typeof (v as Label).name === 'string' && typeof (v as Label).icon === 'string'
+const asLabels = (v: unknown): Label[] => (Array.isArray(v) ? v.filter(isLabel) : [])
+const asChats = (v: unknown): Record<string, Chat> => {
+  const out: Record<string, Chat> = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [id, c] of Object.entries(v as Record<string, unknown>)) {
+    const chat = c as Partial<Chat> | null
+    if (chat && typeof chat.title === 'string') out[id] = { title: chat.title, at: typeof chat.at === 'string' ? chat.at : '' }
+  }
+  return out
+}
+const EMOJI_HEAD = /^(\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic})*)\s*/u
+
+/** "#Bug, api  #ui" → ['bug', 'api', 'ui'] */
+const cleanTags = (raw: string) => [
+  ...new Set(
+    raw
+      .split(/[\s,]+/)
+      .map(t => t.replace(/^#+/, '').toLowerCase().replace(/[^\p{L}\p{N}_/-]/gu, ''))
+      .filter(t => t.length > 0 && t.length <= 30),
+  ),
+]
+
+const clipLine = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text)
+
+/** The first line of a prompt, short enough to name a chat by. */
+const chatTitleOf = (prompt: string) => {
+  const line = (prompt.split('\n').find(l => l.trim() !== '') ?? '').replace(/\s+/g, ' ').trim()
+  return line.length > 60 ? `${line.slice(0, 59)}…` : line
+}
+
+async function loadLabels($: EngineInterface) {
+  labelCache = [...BUILTIN_LABELS, ...asLabels(await $.store.get(STORE_LABELS))]
+  const { value: drawn } = await $.state.get(labelsRef)
+  if (JSON.stringify(drawn) !== JSON.stringify(labelCache)) await $.state.set(labelsRef, labelCache)
+  return labelCache
+}
+
+/** Makes a label from "🚀 Shipped" or "shipped" (icon 🏷), or finds the one by that name. */
+async function addLabel($: EngineInterface, raw: string) {
+  const text = raw.trim().slice(0, 40)
+  const head = EMOJI_HEAD.exec(text)
+  const icon = head?.[1] ?? '🏷'
+  const name = (head ? text.slice(head[0].length) : text).trim()
+  if (name === '') return undefined
+  const labels = await loadLabels($)
+  const existing = findLabel(name, labels)
+  if (existing) return existing
+  const base = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '') || 'label'
+  let id = base
+  for (let i = 2; labels.some(l => l.id === id); i++) id = `${base}-${i}`
+  const label: Label = { id, name, icon }
+  await $.store.set(STORE_LABELS, [...asLabels(await $.store.get(STORE_LABELS)), label])
+  await loadLabels($)
+  return label
+}
+
+async function loadChats($: EngineInterface) {
+  const chats = asChats(await $.store.get(STORE_CHATS))
+  const { value: drawn } = await $.state.get(chatsRef)
+  if (JSON.stringify(drawn) !== JSON.stringify(chats)) await $.state.set(chatsRef, chats)
+  return chats
+}
+
+async function nameChat($: EngineInterface, sessionId: string, title: string, isOnlyIfNew = false) {
+  const name = title.trim().slice(0, 80)
+  if (name === '' || sessionId === '') return
+  const chats = asChats(await $.store.get(STORE_CHATS))
+  if (isOnlyIfNew && chats[sessionId]) return
+  chats[sessionId] = { at: chats[sessionId]?.at ?? new Date().toISOString(), title: name }
+  await $.store.set(STORE_CHATS, chats)
+  await loadChats($)
 }
 
 async function addNotebook($: EngineInterface, raw: string) {
@@ -593,6 +725,7 @@ async function exportNotes($: EngineInterface) {
       ...(n.updatedAt ? [`updated: ${yaml(n.updatedAt)}`] : []),
       `notebook: ${yaml(notebookOf(n))}`,
       `tags: ${yaml(tags)}`,
+      ...(labelOf(n) ? [`status: ${yaml(labelOf(n)?.name ?? '')}`] : []),
       `kind: ${yaml(n.kind ?? 'text')}`,
       ...(n.cwd ? [`project: ${yaml(folderName(n.cwd))}`] : []),
       ...(n.pinned ? ['pinned: true'] : []),
@@ -618,7 +751,19 @@ async function backup($: EngineInterface, isAuto = false) {
   const books = await bookNames($, list)
   await $.fs.write(
     path,
-    JSON.stringify({ format: 'clipnote-backup', version: 1, savedAt: new Date().toISOString(), notebooks: books, notes: list }, null, 2),
+    JSON.stringify(
+      {
+        format: 'clipnote-backup',
+        version: 1,
+        savedAt: new Date().toISOString(),
+        notebooks: books,
+        labels: asLabels(await $.store.get(STORE_LABELS)),
+        chats: asChats(await $.store.get(STORE_CHATS)),
+        notes: list,
+      },
+      null,
+      2,
+    ),
   )
   if (isAuto) {
     // Keep the newest automatic backups only; backups you made yourself stay.
@@ -739,7 +884,7 @@ async function openFolder($: EngineInterface) {
 
 /** Adds the backup's notes that are missing here; touches none that exist. */
 async function restore($: EngineInterface, path: string) {
-  const data = JSON.parse(await $.fs.read(path)) as { format?: string; notes?: unknown; notebooks?: unknown }
+  const data = JSON.parse(await $.fs.read(path)) as { format?: string; notes?: unknown; notebooks?: unknown; labels?: unknown; chats?: unknown }
   if (data.format !== 'clipnote-backup' && data.format !== 'chat-notes-backup') throw new Error('not a Clipnote backup file')
   const incoming = asNotes(data.notes)
   let added = 0
@@ -750,6 +895,19 @@ async function restore($: EngineInterface, path: string) {
     return [...all, ...missing]
   })
   for (const name of asNames(data.notebooks)) await addNotebook($, name)
+  const labels = asLabels(data.labels)
+  if (labels.length > 0) {
+    const mine = asLabels(await $.store.get(STORE_LABELS))
+    await $.store.set(STORE_LABELS, [...mine, ...labels.filter(l => !mine.some(m => m.id === l.id) && !BUILTIN_LABELS.some(b => b.id === l.id))])
+    await loadLabels($)
+  }
+  const chats = asChats(data.chats)
+  if (Object.keys(chats).length > 0) {
+    await $.store.set(STORE_CHATS, { ...chats, ...asChats(await $.store.get(STORE_CHATS)) })
+    await loadChats($)
+  }
+  // Restored notes come from other chats: show them all.
+  if (added > 0) await update($, viewRef, v => ({ ...viewOf(v), chat: '' }))
   return { added, total: incoming.length }
 }
 
@@ -766,6 +924,8 @@ type Draft = {
   rowId?: string
   pinned?: boolean
   remember?: boolean
+  status?: string
+  tags?: string[]
 }
 
 async function where($: EngineInterface) {
@@ -802,6 +962,8 @@ async function addNote($: EngineInterface, draft: Draft, options: { isQuiet?: bo
   if (draft.rowId) note.rowId = draft.rowId
   if (draft.pinned) note.pinned = true
   if (draft.remember) note.remember = true
+  if (draft.status) note.status = draft.status
+  if (draft.tags && draft.tags.length > 0) note.tags = draft.tags
   await changeNotes($, list => [...list, note])
   await $.state.set(undoRef, null)
   if (!options.isQuiet) {
@@ -892,6 +1054,7 @@ async function composeEdit($: EngineInterface, note: Note) {
     title: note.title ?? '',
     notebook: notebookOf(note),
     kind: note.kind ?? 'text',
+    status: note.status ?? '',
   })
 }
 
@@ -908,6 +1071,8 @@ async function saveComposer($: EngineInterface) {
   if (c.mode === 'edit' && c.id) {
     await patchNote($, c.id, n => {
       const next: Note = { ...n, text: c.text.trim() || n.text, notebook: c.notebook, updatedAt: new Date().toISOString() }
+      if (c.status) next.status = c.status
+      else delete next.status
       if (c.comment.trim()) next.comment = c.comment.trim()
       else delete next.comment
       if (c.title.trim()) next.title = c.title.trim()
@@ -919,7 +1084,7 @@ async function saveComposer($: EngineInterface) {
     // Written from scratch: the typed text is the note itself.
     const text = c.text.trim() || c.comment.trim()
     const comment = c.text.trim() ? c.comment : ''
-    await addNote($, { text, comment, title: c.title, notebook: c.notebook, kind: c.kind, ...(c.rowId ? { rowId: c.rowId } : {}) })
+    await addNote($, { text, comment, title: c.title, notebook: c.notebook, kind: c.kind, ...(c.rowId ? { rowId: c.rowId } : {}), ...(c.status ? { status: c.status } : {}) })
   }
   await $.state.set(composerRef, null)
 }
@@ -955,7 +1120,8 @@ async function summarize($: EngineInterface, list: Note[], view: View) {
   if (list.length === 0) return
   const { value: busy = '' } = await $.state.get(busyRef)
   if (busy) return
-  const scope = view.tag ? `#${view.tag}` : view.notebook || view.project || 'all notebooks'
+  const label = view.status && !view.status.startsWith('__') ? labelCache.find(l => l.id === view.status)?.name : undefined
+  const scope = view.tag ? `#${view.tag}` : label ?? (view.notebook || view.project || (view.chat === HERE ? 'this chat' : 'all notebooks'))
   await $.state.set(busyRef, `Summarizing ${list.length} note${list.length === 1 ? '' : 's'} from ${scope}…`)
   try {
     const blocks = forModel(ordered(list), 60_000)
@@ -1071,7 +1237,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'note',
-      description: 'Add a note: /note [@Notebook] [!] text — #tags work; no text saves your selection',
+      description: 'Add a note: /note [@Notebook] [+todo] [!] text — #tags work; no text saves your selection',
     })
     await $.command.register({ name: 'notes', description: 'Open the Clipnote pane' })
     await $.command.register({ name: 'notes-ask', description: 'Ask a question your saved notes can answer' })
@@ -1092,6 +1258,7 @@ export const register: Register = on => {
           query: { type: 'string', description: 'Words to look for; empty lists the newest notes' },
           notebook: { type: 'string', description: 'Only this notebook (e.g. Inbox, Work, Ideas, Learning)' },
           tag: { type: 'string', description: 'Only notes with this #tag, without the #' },
+          label: { type: 'string', description: 'Only notes with this label: To do, In progress, Fix me, Idea, Question, Done, or one the person made' },
           limit: { type: 'number', description: 'Most notes to return, 1-50; default 15' },
         },
       },
@@ -1111,6 +1278,8 @@ export const register: Register = on => {
           title: { type: 'string', description: 'A short title' },
           notebook: { type: 'string', description: 'Notebook to file it in; default Inbox' },
           remember: { type: 'boolean', description: 'True when they want it kept in mind in every future chat' },
+          label: { type: 'string', description: 'A label when they name one: To do, In progress, Fix me, Idea, Question, Done, or their own' },
+          tags: { type: 'array', items: { type: 'string' }, description: 'Tags, without #' },
         },
         required: ['text'],
       },
@@ -1120,11 +1289,18 @@ export const register: Register = on => {
       $.ui.toast(`Notes: Claude's note tools could not be added (${String(err)}); the pane still works`)
     }
 
+    await loadLabels($)
+    await loadChats($)
     const list = await syncFromStore($)
     if (list.length > 0) await writeMarkdown($, list)
     void autoBackup($)
     syncTimer?.cancel()
-    syncTimer = $.clock.every(SYNC_EVERY_MS, () => void pullFileEdits($))
+    syncTimer = $.clock.every(SYNC_EVERY_MS, () => {
+      void pullFileEdits($)
+      // Labels and chat names made in another chat show up here too.
+      void loadLabels($)
+      void loadChats($)
+    })
 
     return next(e)
   })
@@ -1133,11 +1309,15 @@ export const register: Register = on => {
 
   // A RegExp: these tools are this mod's own, so no build's tool list names them yet.
   on('tool.run', { tool: /^mcp__clipnote__search_notes$/ }, async ($, e) => {
-    const input = e as unknown as { query?: string; notebook?: string; tag?: string; limit?: number }
+    const input = e as unknown as { query?: string; notebook?: string; tag?: string; label?: string; limit?: number }
     const limit = Math.min(50, Math.max(1, Math.round(input.limit ?? 15)))
     let list = asNotes(await $.store.get(STORE_NOTES))
     if (input.notebook) list = list.filter(n => notebookOf(n).toLowerCase() === input.notebook?.toLowerCase())
     if (input.tag) list = list.filter(n => tagsOf(n).includes((input.tag ?? '').replace(/^#/, '').toLowerCase()))
+    if (input.label) {
+      const wanted = findLabel(input.label)
+      list = wanted ? list.filter(n => n.status === wanted.id) : []
+    }
     const query = input.query?.trim() ?? ''
     const found = query ? rankHits(list, query) : ordered(list)
     const top = found.slice(0, limit)
@@ -1150,18 +1330,40 @@ export const register: Register = on => {
   })
 
   on('tool.run', { tool: /^mcp__clipnote__add_note$/ }, async ($, e) => {
-    const input = e as unknown as { text?: string; title?: string; notebook?: string; remember?: boolean }
+    const input = e as unknown as { text?: string; title?: string; notebook?: string; remember?: boolean; label?: string; tags?: unknown }
     if (!input.text?.trim()) return { result: 'Nothing saved: text is empty.' }
     const notebook = input.notebook?.trim() ? await addNotebook($, input.notebook) : undefined
+    const label = input.label?.trim() ? (findLabel(input.label) ?? (await addLabel($, input.label))) : undefined
+    const tags = Array.isArray(input.tags) ? cleanTags(input.tags.filter(t => typeof t === 'string').join(' ')) : []
     const note = await addNote($, {
       text: input.text,
       kind: 'manual',
       ...(input.title ? { title: input.title } : {}),
       ...(notebook ? { notebook } : {}),
       ...(input.remember ? { remember: true } : {}),
+      ...(label ? { status: label.id } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
     })
-    const text = note ? `Saved note ${note.id} in ${note.notebook}.` : 'Nothing saved.'
+    const text = note ? `Saved note ${note.id} in ${note.notebook}${label ? `, labeled ${label.name}` : ''}.` : 'Nothing saved.'
     return { result: text }
+  })
+
+  // ---- a chat is named after its first prompt ----
+
+  let isChatNamed = false
+  on('prompt.submit', async ($, e, next) => {
+    if (!isChatNamed) {
+      isChatNamed = true
+      const first = (e.text ?? '').trim()
+      if (first !== '' && !first.startsWith('/')) {
+        try {
+          await nameChat($, await $.session.id(), chatTitleOf(first), true)
+        } catch {
+          // a name is a nicety
+        }
+      }
+    }
+    return next(e)
   })
 
   // ---- remembered notes reach every new chat ----
@@ -1195,8 +1397,15 @@ export const register: Register = on => {
       const quick = parseQuickAdd(typed, books)
       if (quick.text === '') return { text: 'Nothing to add after the notebook name.' }
       const notebook = quick.notebook && quick.isNewNotebook ? await addNotebook($, quick.notebook) : quick.notebook
-      const note = await addNote($, { text: quick.text, kind: 'manual', ...(notebook ? { notebook } : {}), ...(quick.pinned ? { pinned: true } : {}) })
-      return { text: `Added to ${note?.notebook ?? 'notes'}${quick.pinned ? ', pinned' : ''}.` }
+      const label = quick.label ? (findLabel(quick.label) ?? (await addLabel($, quick.label))) : undefined
+      const note = await addNote($, {
+        text: quick.text,
+        kind: 'manual',
+        ...(notebook ? { notebook } : {}),
+        ...(quick.pinned ? { pinned: true } : {}),
+        ...(label ? { status: label.id } : {}),
+      })
+      return { text: `Added to ${note?.notebook ?? 'notes'}${label ? `, ${labelText(label)}` : ''}${quick.pinned ? ', pinned' : ''}.` }
     }
     const selected = await $.ui.selection()
     if (!selected?.text?.trim()) {
@@ -1310,7 +1519,11 @@ export const register: Register = on => {
     const list = await read($, notes)
     const { value: books = DEFAULT_NOTEBOOKS } = await $.state.get(notebooksRef)
     const { value: storedView } = await $.state.get(viewRef)
-    const view: View = { ...DEFAULT_VIEW, ...(storedView ?? {}) }
+    const view = viewOf(storedView)
+    const { value: labels = BUILTIN_LABELS } = await $.state.get(labelsRef)
+    labelCache = labels
+    const { value: chats = {} } = await $.state.get(chatsRef)
+    const { value: naming = null } = await $.state.get(namingRef)
     const { value: composer = null } = await $.state.get(composerRef)
     const { value: menuFor = '' } = await $.state.get(menuRef)
     const { value: expanded = [] } = await $.state.get(expandedRef)
@@ -1328,11 +1541,22 @@ export const register: Register = on => {
     const now = new Date()
     const isFocused = e.props.isFocused
 
-    const setView = (patch: Partial<View>) => update($, viewRef, v => ({ ...DEFAULT_VIEW, ...(v ?? {}), ...patch }))
+    const setView = (patch: Partial<View>) => update($, viewRef, v => ({ ...viewOf(v), ...patch }))
     const allBooks = [...new Set([...books, ...list.map(notebookOf)])]
     const projects = [...new Set(list.map(n => folderName(n.cwd)).filter((p): p is string => Boolean(p)))].sort()
     const countIn = (b: string) => list.filter(n => notebookOf(n) === b).length
     const shown = ordered(list).filter(n => matches(n, view, here))
+    const chatIds: string[] = []
+    for (const n of ordered(list)) if (n.sessionId && !chatIds.includes(n.sessionId)) chatIds.push(n.sessionId)
+    const chatName = (id: string) => {
+      if (chats[id]?.title) return chats[id]?.title ?? ''
+      const first = [...list].filter(n => n.sessionId === id).sort((a, b) => a.at.localeCompare(b.at))[0]
+      return first ? `${folderName(first.cwd) ?? 'Chat'} · ${stamp(first.at).slice(5)}` : id === here ? 'This chat' : 'A chat'
+    }
+    const countWhere = (test: (n: Note) => boolean) => list.filter(test).length
+    const hereCount = countWhere(n => n.sessionId === here)
+    const fileCount = countWhere(n => !n.sessionId)
+    const chatOf = view.chat === HERE ? here : view.chat !== FROM_FILES ? view.chat : ''
     const filtered = JSON.stringify({ ...view, query: view.query.trim() }) !== JSON.stringify(DEFAULT_VIEW)
 
     // ---- header ----
@@ -1380,6 +1604,19 @@ export const register: Register = on => {
         />
         <Box flexDirection="row" gap={1} flexWrap="wrap">
           <Select
+            key="chat-filter"
+            value={view.chat || ALL}
+            options={[
+              { value: HERE, label: `📍 This chat (${hereCount})` },
+              { value: ALL, label: `💬 All chats (${list.length})` },
+              ...chatIds
+                .filter(id => id !== here)
+                .map(id => ({ value: id, label: `🗨 ${clipLine(chatName(id), 40)} (${countWhere(n => n.sessionId === id)})` })),
+              ...(fileCount > 0 ? [{ value: FROM_FILES, label: `📄 Written in the files (${fileCount})` }] : []),
+            ]}
+            onSelect={value => void setView({ chat: value === ALL ? '' : value, scope: 'all' })}
+          />
+          <Select
             key="notebook-filter"
             value={view.notebook || ALL}
             options={[
@@ -1396,15 +1633,31 @@ export const register: Register = on => {
             }}
           />
           <Select
-            key="scope-filter"
-            value={view.scope}
+            key="label-filter"
+            value={view.status || ALL}
             options={[
-              { value: 'all', label: '💬 All chats' },
-              { value: 'chat', label: '📍 This chat' },
-              { value: 'pinned', label: '📌 Pinned' },
-              { value: 'remembered', label: '🧠 Remembered' },
+              { value: ALL, label: '🏷 Any label' },
+              ...labels.map(l => ({ value: l.id, label: `${labelText(l)} (${countWhere(n => n.status === l.id)})` })),
+              { value: NO_LABEL, label: `— No label (${countWhere(n => !n.status)})` },
+              { value: ONLY_PINNED, label: '📌 Pinned' },
+              { value: ONLY_REMEMBERED, label: '🧠 Remembered' },
+              { value: NEW_LABEL, label: '＋ New label…' },
             ]}
-            onSelect={value => void setView({ scope: value as View['scope'] })}
+            onSelect={value => {
+              if (value === NEW_LABEL) return void $.state.set(namingRef, { kind: 'label', target: '' })
+              void setView({ status: value === ALL ? '' : value, scope: 'all' })
+            }}
+          />
+          <Select
+            key="group-by"
+            value={view.groupBy}
+            options={[
+              { value: 'day', label: '🗓 Group by day' },
+              { value: 'chat', label: '🗨 Group by chat' },
+              { value: 'label', label: '🏷 Group by label' },
+              { value: 'notebook', label: '📒 Group by notebook' },
+            ]}
+            onSelect={value => void setView({ groupBy: value as View['groupBy'] })}
           />
           {projects.length > 1 ? (
             <Select
@@ -1429,8 +1682,49 @@ export const register: Register = on => {
             </Button>
           ) : null}
         </Box>
+        {chatOf ? (
+          <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+            <Text dimColor size="caption">{view.chat === HERE ? '📍 This chat:' : '🗨 Chat:'}</Text>
+            <Text size="caption" weight="semibold" wrap="truncate-end">{chatName(chatOf)}</Text>
+            <Button key="rename-chat" plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: chatOf })}>
+              ✎ Rename
+            </Button>
+          </Box>
+        ) : null}
       </Box>
     )
+
+    // ---- naming a new label or a chat ----
+
+    const namingCard = naming ? (
+      <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderColor="claude" flexDirection="column" gap={1}>
+        <Text weight="semibold">{naming.kind === 'label' ? '🏷 New label' : '🗨 Name this chat'}</Text>
+        {naming.kind === 'label' ? (
+          <Text dimColor size="caption">Start with an emoji to give it an icon, e.g. 🚀 Shipped · 🔥 Urgent · 📖 Read later</Text>
+        ) : null}
+        <Input
+          key={naming.kind === 'label' ? 'label-name' : 'chat-name'}
+          placeholder={naming.kind === 'label' ? 'Label name' : 'e.g. Payments rollout'}
+          value={naming.kind === 'chat' ? (chats[naming.target]?.title ?? '') : undefined}
+          autoFocus
+          submitLabel={naming.kind === 'label' ? 'create' : 'save'}
+          onSubmit={async value => {
+            if (naming.kind === 'chat') {
+              await nameChat($, naming.target, value)
+              await $.state.set(namingRef, null)
+              return
+            }
+            const label = await addLabel($, value)
+            if (!label) return
+            await $.state.set(namingRef, null)
+            if (naming.target) await patchNote($, naming.target, n => ({ ...n, status: label.id }))
+            else await setView({ status: label.id, scope: 'all' })
+            $.ui.toast(`Label ${labelText(label)} ready`)
+          }}
+        />
+        <Button key="naming-cancel" plain dimColor onPress={() => $.state.set(namingRef, null)}>Cancel</Button>
+      </Box>
+    ) : null
 
     // ---- bars and cards above the list ----
 
@@ -1553,6 +1847,13 @@ export const register: Register = on => {
                 options={allBooks.map(b => ({ value: b, label: `📒 ${b}` }))}
                 onSelect={notebook => void editComposer($, { notebook })}
               />
+              <Select
+                key="composer-label"
+                label="Label"
+                value={composer.status || NO_LABEL}
+                options={[{ value: NO_LABEL, label: '— No label' }, ...labels.map(l => ({ value: l.id, label: labelText(l) }))]}
+                onSelect={value => void editComposer($, { status: value === NO_LABEL ? '' : value })}
+              />
               <Button key="composer-save" variant="primary" onPress={() => saveComposer($)}>
                 {composer.mode === 'edit' ? 'Save changes' : 'Save note'}
               </Button>
@@ -1576,9 +1877,11 @@ export const register: Register = on => {
         `${KIND_ICON[note.kind ?? 'text']} ${notebookOf(note)}`,
         folderName(note.cwd),
         ago(note.at, now),
-        note.sessionId === here ? 'this chat' : undefined,
+        note.sessionId === here ? 'this chat' : note.sessionId && view.groupBy !== 'chat' && !view.chat ? `🗨 ${clipLine(chatName(note.sessionId), 28)}` : undefined,
         note.updatedAt ? 'edited' : undefined,
       ].filter(Boolean).join(' · ')
+      const label = labelOf(note)
+      const ownTags = note.tags ?? []
       const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : '', note.pinned ? '📌' : ''].join('')
       const border = note.color ? COLOR_THEME[note.color] : note.pinned ? 'warning' : undefined
 
@@ -1595,7 +1898,13 @@ export const register: Register = on => {
         >
           <Box flexDirection="row" justifyContent="space-between">
             <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
-            {badges ? <Text size="caption">{badges}</Text> : null}
+            {label || badges ? (
+              <Text size="caption">
+                {label ? <Text weight="semibold">{labelText(label)}</Text> : null}
+                {label && badges ? ' ' : ''}
+                {badges}
+              </Text>
+            ) : null}
           </Box>
           {note.title ? <Text weight="semibold">{note.title}</Text> : null}
           {note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
@@ -1618,6 +1927,24 @@ export const register: Register = on => {
             </Box>
           ) : null}
           <Box flexDirection="row" gap={1} marginTop={1}>
+            <Select
+              key={`label-${id}`}
+              value={note.status || NO_LABEL}
+              options={[
+                { value: NO_LABEL, label: '🏷 Label…' },
+                ...labels.map(l => ({ value: l.id, label: labelText(l) })),
+                { value: NEW_LABEL, label: '＋ New label…' },
+              ]}
+              onSelect={value => {
+                if (value === NEW_LABEL) return void $.state.set(namingRef, { kind: 'label', target: id })
+                void patchNote($, id, n => {
+                  const next = { ...n }
+                  if (value === NO_LABEL) delete next.status
+                  else next.status = value
+                  return next
+                })
+              }}
+            />
             <Button key={`open-${id}`} onPress={press => openNote($, note, press.surface)}>↗ Open</Button>
             <Button
               key={`copy-${id}`}
@@ -1667,6 +1994,20 @@ export const register: Register = on => {
                   }
                 />
                 <Select
+                  key={`status-${id}`}
+                  label="Label"
+                  value={note.status || NO_LABEL}
+                  options={[{ value: NO_LABEL, label: '— No label' }, ...labels.map(l => ({ value: l.id, label: labelText(l) }))]}
+                  onSelect={value =>
+                    patchNote($, id, n => {
+                      const next = { ...n }
+                      if (value === NO_LABEL) delete next.status
+                      else next.status = value
+                      return next
+                    })
+                  }
+                />
+                <Select
                   key={`color-${id}`}
                   label="Color"
                   value={note.color ?? 'none'}
@@ -1681,19 +2022,76 @@ export const register: Register = on => {
                   }
                 />
               </Box>
+              <Input
+                key={`tags-${id}`}
+                label="Add tags"
+                placeholder="e.g. bug api urgent"
+                submitLabel="add"
+                onSubmit={async value => {
+                  const added = cleanTags(value)
+                  if (added.length === 0) return
+                  await patchNote($, id, n => ({ ...n, tags: [...new Set([...(n.tags ?? []), ...added])] }))
+                  $.ui.toast(`Tagged ${added.map(t => `#${t}`).join(' ')}`)
+                }}
+              />
+              {ownTags.length > 0 ? (
+                <Box flexDirection="row" gap={1} flexWrap="wrap">
+                  {ownTags.map(t => (
+                    <Button
+                      key={`untag-${id}-${t}`}
+                      plain
+                      dimColor
+                      onPress={() => patchNote($, id, n => ({ ...n, tags: (n.tags ?? []).filter(x => x !== t) }))}
+                    >
+                      #{t} ✕
+                    </Button>
+                  ))}
+                </Box>
+              ) : null}
             </Box>
           ) : null}
         </Box>
       )
     }
 
-    // Pinned first, then by day.
-    const sections: { name: string; items: Note[] }[] = []
-    for (const n of shown) {
-      const name = n.pinned ? 'Pinned' : groupOf(n.at, now)
-      const last = sections[sections.length - 1]
-      if (last?.name === name) last.items.push(n)
-      else sections.push({ name, items: [n] })
+    // By day (pinned first), or by chat, label or notebook.
+    type Section = { key: string; name: string; items: Note[]; chat?: string }
+    const sections: Section[] = []
+    if (view.groupBy === 'day') {
+      for (const n of shown) {
+        const name = n.pinned ? 'Pinned' : groupOf(n.at, now)
+        const last = sections[sections.length - 1]
+        if (last?.name === name) last.items.push(n)
+        else sections.push({ key: name, name, items: [n] })
+      }
+    } else {
+      const byKey = new Map<string, Section>()
+      const sectionOf = (n: Note): Omit<Section, 'items'> => {
+        if (view.groupBy === 'chat') {
+          if (!n.sessionId) return { key: FROM_FILES, name: '📄 Written in the files' }
+          return { key: n.sessionId, name: `${n.sessionId === here ? '📍' : '🗨'} ${chatName(n.sessionId)}`, chat: n.sessionId }
+        }
+        if (view.groupBy === 'label') {
+          const l = labelOf(n)
+          return l ? { key: l.id, name: labelText(l) } : { key: NO_LABEL, name: 'No label' }
+        }
+        return { key: notebookOf(n), name: `📒 ${notebookOf(n)}` }
+      }
+      for (const n of shown) {
+        const head = sectionOf(n)
+        const found = byKey.get(head.key)
+        if (found) found.items.push(n)
+        else byKey.set(head.key, { ...head, items: [n] })
+      }
+      const order =
+        view.groupBy === 'chat' ? [here, ...chatIds.filter(c => c !== here), FROM_FILES]
+          : view.groupBy === 'label' ? [...labels.map(l => l.id), NO_LABEL]
+            : allBooks
+      sections.push(...[...byKey.values()].sort((a, b) => {
+        const ia = order.indexOf(a.key)
+        const ib = order.indexOf(b.key)
+        return (ia < 0 ? order.length : ia) - (ib < 0 ? order.length : ib)
+      }))
     }
 
     const feature = (key: string, heading: string, lines: string[]) => (
@@ -1748,13 +2146,15 @@ export const register: Register = on => {
         {feature('f-save', '📥 Save from any chat', [
           'Select text → right-click → **📝 Add to notes**, or **✍️ Add to notes with comment…**',
           'Right-click code → **🧩 Save code snippet** · a link → **🔗 Save link** · a reply → **💬 Save this whole reply**',
-          '`/note @Work ! ship the fix #billing`: `@` picks the notebook, `!` pins, `#` adds tags',
+          '`/note @Work +todo ! ship the fix #billing`: `@` notebook, `+` label, `!` pins, `#` tags',
           'Or just tell Claude: *save this to my notes*',
         ])}
         {feature('f-organize', '🗂 Organize', [
-          'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…** in the notebook filter)',
-          'Search titles, text, tags and projects; filter by notebook, this chat, project, color, pinned',
-          'Click a **#tag** on a card to see every note with it',
+          'Each chat keeps its own notes: the pane opens on **📍 This chat**; pick **💬 All chats** or another chat to see the rest, and **✎ Rename** a chat',
+          'Labels: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done, or **＋ New label…** (e.g. 🚀 Shipped). Set one from **🏷 Label…** on a card',
+          '**Group by** day, chat, label or notebook',
+          'Tags: write `#tags` in a note, or **⋯ More → Add tags**; click a **#tag** to see every note with it',
+          'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…**)',
           '**⋯ More** on a card: edit, 📌 pin, color, move, ✨ new title, delete (**Undo** brings it back)',
         ])}
         {feature('f-claude', '✨ Claude helps', [
@@ -1780,11 +2180,25 @@ export const register: Register = on => {
       </Box>
     ) : null
 
+    const isOnlyThisChat = JSON.stringify({ ...view, query: view.query.trim() }) === JSON.stringify({ ...DEFAULT_VIEW, groupBy: view.groupBy })
     const emptyState =
       list.length > 0 && shown.length === 0 ? (
-        <Box marginTop={1}>
-          <Text dimColor>No notes match these filters.</Text>
-        </Box>
+        isOnlyThisChat ? (
+          <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderDimColor flexDirection="column" gap={1}>
+            <Text weight="semibold">No notes from this chat yet</Text>
+            <Text dimColor>Select text in a reply → right-click → 📝 Add to notes. Your {list.length} other notes are in the other chats.</Text>
+            <Box flexDirection="row" gap={1} flexWrap="wrap">
+              <Button key="show-all-chats" variant="primary" onPress={() => setView({ chat: '' })}>
+                💬 Show all chats ({list.length})
+              </Button>
+              <Button key="show-by-chat" onPress={() => setView({ chat: '', groupBy: 'chat' })}>🗨 Group by chat</Button>
+            </Box>
+          </Box>
+        ) : (
+          <Box marginTop={1}>
+            <Text dimColor>No notes match these filters.</Text>
+          </Box>
+        )
       ) : null
 
     const tools = isToolsOpen ? (
@@ -1859,12 +2273,27 @@ export const register: Register = on => {
         {busyBar}
         {undoBar}
         {askCard}
+        {namingCard}
         {composerCard}
         {guide}
         {emptyState}
         {sections.map(s => (
-          <Box key={`section-${s.name}`} flexDirection="column" marginTop={1}>
-            <Text size="caption" weight="semibold" dimColor>{s.name.toUpperCase()} · {s.items.length}</Text>
+          <Box key={`section-${s.key}`} flexDirection="column" marginTop={1}>
+            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+              <Text size="caption" weight="semibold" dimColor>
+                {view.groupBy === 'day' ? s.name.toUpperCase() : s.name} · {s.items.length}
+              </Text>
+              {s.chat ? (
+                <Button key={`rename-chat-${s.chat}`} plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: s.chat ?? '' })}>
+                  ✎
+                </Button>
+              ) : null}
+              {s.chat && s.chat !== here && s.items[0] ? (
+                <Button key={`open-chat-${s.chat}`} plain dimColor onPress={press => openNote($, s.items[0] as Note, press.surface)}>
+                  ↗ Open chat
+                </Button>
+              ) : null}
+            </Box>
             {s.items.map(card)}
           </Box>
         ))}

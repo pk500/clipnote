@@ -29,13 +29,37 @@ export type Note = {
   /** The project folder of that session. */
   cwd?: string
   pinned?: boolean
+  /** A label's id: todo, doing, fixme, idea, question, done, or one the person made. */
+  status?: string
+  /** Tags added from the pane; #tags written in the text count as tags too. */
+  tags?: string[]
 }
+
+/** A label a note can carry, like To do or Fix me. */
+export type Label = { id: string; name: string; icon: string }
+
+/** A chat notes were taken in, by its session id. */
+export type Chat = {
+  /** The chat's first prompt, or a name the person gave it. */
+  title: string
+  /** ISO time it was first seen. */
+  at: string
+}
+
+/** What the pane is asking a name for: a new label (for a note, or '' for the filter) or a chat. */
+export type Naming = { kind: 'label' | 'chat'; target: string }
 
 /** Which notes the pane lists. */
 export type View = {
   /** A notebook's name, or '' for all of them. */
   notebook: string
+  /** Kept for views saved by 1.0: 'chat', 'pinned' and 'remembered' now live in `chat` and `status`. */
   scope: 'all' | 'chat' | 'pinned' | 'remembered'
+  /** '' for every chat, 'here' for this chat, '__files__' for notes made in the files, or a session id. */
+  chat: string
+  /** '' for any; a label's id; '__none__', '__pinned__' or '__remembered__'. */
+  status: string
+  groupBy: 'day' | 'chat' | 'label' | 'notebook'
   /** A tag without its '#', or '' for none. */
   tag: string
   query: string
@@ -56,6 +80,8 @@ export type Composer = {
   notebook: string
   kind: NoteKind
   rowId?: string
+  /** A label's id, or '' for none. */
+  status?: string
   /** True while the person types a new notebook's name. */
   isNamingNotebook?: boolean
 }
@@ -92,6 +118,11 @@ declare module 'claude-code' {
       isToolsOpen: boolean
       /** The feature guide, opened with ❔ Guide; always shown while there are no notes. */
       isGuideOpen: boolean
+      /** Built-in labels, then the person's own. */
+      labels: Label[]
+      /** Chat names by session id. */
+      chats: Record<string, Chat>
+      naming: Naming | null
     }
   }
 }

@@ -45,21 +45,26 @@ The right-click menu is the desktop app's. In the terminal, use `/note`.
 ### Quick add
 
 ```
-/note @Work ! ship the invoice fix #billing
+/note @Work +todo ! ship the invoice fix #billing
 ```
 
 - `@Notebook` files the note in a notebook, and makes the notebook if it's new.
 - `Notebook:` at the start does the same for a notebook that already exists, so `ideas: dark mode` goes to Ideas. A word that isn't a notebook, as in `Note: …`, stays part of the text.
+- `+label` sets a label: `+todo`, `+doing`, `+fixme`, `+idea`, `+question`, `+done`, or any word, which makes a new label.
 - `!` pins it.
 - `#tags` anywhere in the text become tags.
 
 ## The Clipnote pane
 
 - **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **❔ Guide** in the header shows the same guide.
-- **Cards**, grouped as Pinned, Today, Yesterday, This week and Earlier. Each card shows its notebook, project, age and whether it came from this chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
-- **Search** across titles, comments, text, tags and project names.
-- **Filters**: notebook, this chat / all chats / pinned / remembered, project, color, and any `#tag` (click a tag on a card).
-- **On each card**: **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook and Color.
+- **Each chat keeps its own notes.** The pane opens on **📍 This chat**. The chat filter switches to **💬 All chats** or to any other chat by name. A chat is named after its first prompt, and **✎ Rename** gives it a name of your own.
+- **Labels** mark where a note stands: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done. **＋ New label…** makes your own; start it with an emoji for its icon (🚀 Shipped). Set a label from **🏷 Label…** on any card.
+- **Tags**: write `#tags` in a note, or add them from **⋯ More → Add tags** (and take them off there). Click a tag to see every note with it.
+- **Group by** day (Pinned, Today, Yesterday, This week, Earlier), chat, label or notebook.
+- **Cards** show their label, notebook, project, age and chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
+- **Search** across titles, comments, text, labels, tags and project names.
+- **Filters**: chat, notebook, label (also pinned, remembered, no label), project, color and tag.
+- **On each card**: **🏷 Label…**, **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook, Label, Color and Add tags.
 - **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
 - **Undo** appears after a delete, including Delete all.
 - **⋯ Export, backup, sync** at the bottom holds the file tools.
@@ -75,8 +80,8 @@ The right-click menu is the desktop app's. In the terminal, use `/note`.
 | 🔎 Ask | Answers your question using only your notes, names the notes it used, and lets you save the answer | Sonnet |
 | `/notes-ask <question>` | Ask from the prompt; the answer prints in the chat | Sonnet |
 | 🧠 Remember in every chat | Puts the note in the system prompt of every new chat (up to about 8,000 characters across all remembered notes), and tells the current chat right away | — |
-| `search_notes` tool | Claude looks things up in your notes when you ask about something you saved | — |
-| `add_note` tool | Claude saves a note when you ask it to | — |
+| `search_notes` tool | Claude looks things up in your notes when you ask about something you saved, by words, notebook, tag or label | — |
+| `add_note` tool | Claude saves a note when you ask it to, with a label and tags if you name them | — |
 
 These calls count toward your Claude usage like any other request.
 
@@ -112,7 +117,7 @@ The `<!-- note:… -->` markers tie a section to its note: leave them in place. 
 | Command | Does |
 | --- | --- |
 | `/notes` | Open the Clipnote pane |
-| `/note [@Notebook] [!] text` | Add a note; with no text, add your selection |
+| `/note [@Notebook] [+label] [!] text` | Add a note; with no text, add your selection |
 | `/notes-ask <question>` | Ask your notes |
 | `/notes-export` | Export for Obsidian / Notion |
 | `/notes-backup` | Save a JSON backup |

@@ -2,7 +2,13 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.1.0 — 2026-12-11
+
+- **Each chat keeps its own notes**: the pane opens on this chat; switch to all chats or any other chat by name. Chats are named after their first prompt, and can be renamed.
+- **Labels**: To do, In progress, Fix me, Idea, Question, Done, and labels of your own, set from any card, `/note +label`, or by Claude
+- **Tags** added and removed from a card's ⋯ More
+- **Group by** day, chat, label or notebook; filter by label, pinned, remembered or no label
+- Labels show in the Markdown files and exports, and backups keep labels and chat names
 
 - Renamed to **Clipnote**; files now live in `~/Documents/Clipnote/`
 - Welcome screen and **❔ Guide** listing every feature, with one-click restore, example notes and Open notes folder

@@ -106,6 +106,14 @@ const run = (args: Record<string, unknown>) => args as never
 const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') =>
   $.session.start({ cwd: '/', surface, isInteractive: true })
 
+// The pane opens on this chat's notes; most tests look at every chat's.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const openPane = async ($: any, surface: 'desktop' | 'terminal' = 'desktop', isAllChats = true) => {
+  const pane = await $.ui.mount({ ...PANE, surface })
+  if (isAllChats && (await pane.findAll({ key: 'chat-filter' })).length > 0) await pane.select({ key: 'chat-filter', value: '__all__' })
+  return pane
+}
+
 // ---------------------------------------------------------------------------
 
 test('right-click → Add to notes makes a card; Delete has Undo; status counts', async ($, on) => {
@@ -118,7 +126,7 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
   expect(status).toBe('📝 1 note')
 
   for (const surface of ['terminal', 'desktop'] as const) {
-    const pane = await $.ui.mount({ ...PANE, surface })
+    const pane = await openPane($, surface)
     const text = await shownText(pane)
     expect(text).toContain('remember this')
     expect(text).toContain('Inbox · shop · just now · this chat')
@@ -127,7 +135,7 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
     await pane.unmount()
   }
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   const id = await idOf(pane, 'open-')
   await pane.press({ key: `menu-${id}` })
   await pane.press({ key: `delete-${id}` })
@@ -180,7 +188,7 @@ test('Add with comment opens the composer; #tags become filter chips', async ($,
   await menu.press({ key: 'add-note-comment' })
   await menu.unmount()
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   expect(await shownText(pane)).toContain('Add with comment')
   await pane.input({ key: 'composer-comment', text: 'Team rule #tooling', kind: 'change' })
   await pane.press({ key: 'composer-save' })
@@ -219,13 +227,15 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   await $.command.run(run({ command: 'note', args: 'alpha idea' }))
   await $.command.run(run({ command: 'note', args: 'beta idea' }))
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   const ids = (await keys(pane)).filter(k => k.startsWith('open-')).map(k => k.slice(5))
   const [beta, alpha] = ids as [string, string]
 
   await pane.input({ key: 'search', text: 'alpha', kind: 'change' })
   expect(await shownText(pane)).not.toContain('beta idea')
   await pane.press({ key: 'clear-filters' })
+  // Reset goes back to this chat; the blog note was taken in another.
+  await pane.select({ key: 'chat-filter', value: '__all__' })
 
   await pane.select({ key: 'project-filter', value: 'blog' })
   expect(await shownText(pane)).toContain('blog post idea')
@@ -266,7 +276,7 @@ test('long notes get a title from Claude; Summarize files a summary note', async
   const long = 'Steps: '.concat('build, test, tag the release, push the image. '.repeat(5))
   await $.command.run(run({ command: 'note', args: long }))
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'summarize' })
   expect(asked.some(p => p.startsWith('Write a title'))).toBe(true)
   const text = await shownText(pane)
@@ -279,7 +289,7 @@ test('long notes get a title from Claude; Summarize files a summary note', async
 test('Ask your notes answers from the notes and can save the answer', async ($, on) => {
   engine(on, { notes: [{ id: 'd', text: 'We deploy on Fridays #deploy', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'ask-open' })
   await pane.input({ key: 'ask-question', text: 'When do we deploy?' })
   expect(asked.at(-1)).toContain('We deploy on Fridays')
@@ -292,7 +302,7 @@ test('Ask your notes answers from the notes and can save the answer', async ($, 
 test('Remember in every chat: tells this chat and adds the note to new chats\' prompt', async ($, on) => {
   engine(on, { notes: [{ id: 'r', text: 'Always answer in Hinglish', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'menu-r' })
   await pane.press({ key: 'remember-r' })
   expect(appended.at(-1)).toContain('Always answer in Hinglish')
@@ -337,7 +347,7 @@ test('edits in the Markdown files come back: text, new sections, deletes', async
     .concat('\n## Groceries\n\nmilk, eggs #home\n')
   files[path] = edited
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'tools' })
   await pane.press({ key: 'sync-now' })
   const text = await shownText(pane)
@@ -364,7 +374,7 @@ test('export writes one Markdown file per note with front matter; backup and res
   const backupPath = Object.keys(files).find(p => p.startsWith(`${DIR}/Backups/notes-`) && !p.endsWith('-auto.json'))
   expect(backupPath).toBeDefined()
 
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   const id = await idOf(pane, 'open-')
   await pane.press({ key: `menu-${id}` })
   await pane.press({ key: `delete-${id}` })
@@ -373,7 +383,7 @@ test('export writes one Markdown file per note with front matter; backup and res
   await pane.unmount()
 
   await $.command.run(run({ command: 'notes-restore', args: backupPath ?? '' }))
-  const again = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const again = await openPane($)
   expect(await shownText(again)).toContain('export me')
   await again.unmount()
 })
@@ -381,7 +391,7 @@ test('export writes one Markdown file per note with front matter; backup and res
 test('a new notebook can be made from the filter', async ($, on) => {
   engine(on, { notes: [{ id: 'x', text: 'seed', at: '2026-12-01T10:00:00.000Z' }] })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.select({ key: 'notebook-filter', value: '__new__' })
   await pane.input({ key: 'notebook-name', text: 'Project X' })
   expect(toasts).toContain('Notebook “Project X” ready')
@@ -394,7 +404,7 @@ test('Open on a note from another desktop chat opens that chat', async ($, on) =
     notes: [{ id: 'n1', text: 'old idea', at: '2026-12-07T10:00:00.000Z', sessionId: 'sess-OTHER', hostSessionId: 'local_other-9', cwd: '/x/blog' }],
   })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   ran.length = 0
   await pane.press({ key: 'open-n1' })
   expect(ran).toEqual(['open claude://code/continue?session=local_other-9'])
@@ -404,7 +414,7 @@ test('Open on a note from another desktop chat opens that chat', async ($, on) =
 test('notes from earlier versions still show, in Inbox', async ($, on) => {
   engine(on, { notes: [{ id: 'a', text: 'from yesterday', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   const text = await shownText(pane)
   expect(text).toContain('from yesterday')
   expect(text).toContain('📝 Inbox')
@@ -416,7 +426,7 @@ test('an older version\'s file (no markers) is rewritten, never read as deletes 
   await start($)
   const path = `${DIR}/Inbox.md`
   files[path] = '# Inbox\n\n_1 note · written by the clipnote mod._\n\n## 📝 2026-12-07 10:00\n\n_2026-12-07 10:00_\n\nold note\n\n---\n'
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'tools' })
   await pane.press({ key: 'sync-now' })
   expect(toasts).toContain('Markdown files and notes already match')
@@ -429,7 +439,7 @@ test('a new notebook file made by hand is read in', async ($, on) => {
   engine(on, { notes: [{ id: 'z', text: 'seed', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
   files[`${DIR}/Recipes.md`] = '# Recipes\n\n## Dal makhani\n\nSoak overnight. #food\n'
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   await pane.press({ key: 'tools' })
   await pane.press({ key: 'sync-now' })
   const text = await shownText(pane)
@@ -448,7 +458,7 @@ test('an empty pane welcomes with every feature, restores an old backup, and add
     notes: [{ id: 'old-1', text: 'from before the rename', at: '2026-12-07T10:00:00.000Z' }],
   })
   await start($)
-  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const pane = await openPane($)
   const welcome = await shownText(pane)
   for (const part of ['Welcome to Clipnote', 'Found a backup with 1 note', 'Save from any chat', 'Organize', 'Claude helps', 'Back to the source', 'Your files', 'Commands and keys']) {
     expect(welcome).toContain(part)
@@ -474,4 +484,95 @@ test('an empty pane welcomes with every feature, restores an old backup, and add
   await pane.press({ key: 'guide-folder' })
   expect(ran).toContain('open /Users/demo/Documents/Clipnote')
   await pane.unmount()
+})
+
+test('each chat keeps its own notes: this chat first, other chats by name, group by chat, rename', async ($, on) => {
+  engine(on, {
+    notes: [{ id: 'far', text: 'from the payments chat', at: '2026-12-07T10:00:00.000Z', sessionId: 'sess-2', cwd: '/Users/demo/projects/pay' }],
+    chats: { 'sess-2': { title: 'Payments rollout', at: '2026-12-07T09:00:00.000Z' } },
+  })
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  await start($)
+  // The first prompt names this chat.
+  await $.prompt.submit(run({ text: 'How do I ship the invoice fix?\nmore detail' }))
+
+  const pane = await openPane($, 'desktop', false)
+  expect(await shownText(pane)).toContain('No notes from this chat yet')
+  expect(await shownText(pane)).not.toContain('from the payments chat')
+  await pane.press({ key: 'show-all-chats' })
+  expect(await shownText(pane)).toContain('from the payments chat')
+  expect(await shownText(pane)).toContain('🗨 Payments rollout')
+
+  await $.command.run(run({ command: 'note', args: 'here and now' }))
+  await pane.select({ key: 'chat-filter', value: 'here' })
+  expect(await shownText(pane)).toContain('here and now')
+  expect(await shownText(pane)).not.toContain('from the payments chat')
+  expect(await shownText(pane)).toContain('How do I ship the invoice fix?')
+
+  await pane.select({ key: 'chat-filter', value: 'sess-2' })
+  expect(await shownText(pane)).toContain('from the payments chat')
+  expect(await shownText(pane)).not.toContain('here and now')
+
+  await pane.select({ key: 'chat-filter', value: '__all__' })
+  await pane.select({ key: 'group-by', value: 'chat' })
+  const grouped = await shownText(pane)
+  expect(grouped).toContain('📍 How do I ship the invoice fix? · 1')
+  expect(grouped).toContain('🗨 Payments rollout · 1')
+  expect(await keys(pane)).toContain('open-chat-sess-2')
+
+  await pane.press({ key: 'rename-chat-sess-2' })
+  await pane.input({ key: 'chat-name', text: 'Stripe launch', kind: 'submit' })
+  expect(await shownText(pane)).toContain('🗨 Stripe launch · 1')
+  await pane.unmount()
+})
+
+test('labels: built-in and new ones, from the card, /note +label and Claude; filter and group by label; tags', async ($, on) => {
+  engine(on)
+  await start($)
+  await $.command.run(run({ command: 'note', args: '+fixme login breaks on Safari' }))
+  await $.command.run(run({ command: 'note', args: 'try dark mode' }))
+  await $.tool.call(run({ tool: 'mcp__clipnote__add_note', text: 'write the runbook', label: 'To do', tags: ['#Ops', 'docs'] }))
+
+  const pane = await openPane($)
+  const text = await shownText(pane)
+  expect(text).toContain('🐞 Fix me')
+  expect(text).toContain('☐ To do')
+  const ids = (await keys(pane)).filter(k => k.startsWith('open-') && !k.startsWith('open-chat')).map(k => k.slice(5))
+  // Tags show as buttons that filter.
+  expect((await keys(pane)).some(k => k.endsWith('-ops') && k.startsWith('tag-'))).toBe(true)
+  // The dark-mode note's id, from its section in the notebook file.
+  const darkId = ids.find(id => (files[`${DIR}/Inbox.md`] ?? '').split(`<!-- note:${id} -->`)[1]?.split('<!-- /note -->')[0]?.includes('try dark mode')) as string
+  expect(darkId).toBeDefined()
+  await pane.select({ key: `label-${darkId}`, value: 'idea' })
+  expect(await shownText(pane)).toContain('💡 Idea')
+
+  // A label of their own, made from the card.
+  await pane.select({ key: `label-${darkId}`, value: '__new_label__' })
+  await pane.input({ key: 'label-name', text: '🚀 Shipped', kind: 'submit' })
+  expect(await shownText(pane)).toContain('🚀 Shipped')
+
+  await pane.select({ key: 'label-filter', value: 'fixme' })
+  expect(await shownText(pane)).toContain('login breaks on Safari')
+  expect(await shownText(pane)).not.toContain('try dark mode')
+  await pane.select({ key: 'label-filter', value: '__all__' })
+
+  await pane.select({ key: 'group-by', value: 'label' })
+  const grouped = await shownText(pane)
+  expect(grouped.indexOf('☐ To do · 1')).toBeLessThan(grouped.indexOf('🐞 Fix me · 1'))
+  expect(grouped).toContain('🚀 Shipped · 1')
+
+  // Tags from ⋯ More, and taking one off again.
+  await pane.press({ key: `menu-${darkId}` })
+  await pane.input({ key: `tags-${darkId}`, text: '#UI, design', kind: 'submit' })
+  expect(await keys(pane)).toContain(`tag-${darkId}-ui`)
+  await pane.press({ key: `untag-${darkId}-ui` })
+  expect(await keys(pane)).not.toContain(`untag-${darkId}-ui`)
+  expect(await keys(pane)).toContain(`untag-${darkId}-design`)
+  await pane.unmount()
+
+  // Claude can look notes up by label, and the files show it.
+  const found = (await $.tool.call(run({ tool: 'mcp__clipnote__search_notes', label: 'fix me' }))) as { result: string }
+  expect(found.result).toContain('login breaks on Safari')
+  expect(found.result).not.toContain('runbook')
+  expect(files[`${DIR}/Inbox.md`]).toContain('🐞 Fix me')
 })
