@@ -263,7 +263,7 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   expect(await shownText(pane)).not.toContain('alpha idea')
   await pane.press({ key: 'clear-filters' })
 
-  await pane.select({ key: `actions-${alpha}`, value: 'pin' })
+  await pane.press({ key: `pin-${alpha}` })
   expect(await shownText(pane)).toContain('PINNED · 1')
 
   await pane.select({ key: `actions-${alpha}`, value: 'color:red' })
@@ -275,7 +275,7 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   await pane.select({ key: `move-${alpha}`, value: 'Work' })
   expect(await shownText(pane)).toContain('Work · shop')
 
-  await pane.select({ key: `actions-${alpha}`, value: 'edit' })
+  await pane.press({ key: `edit-${alpha}` })
   await pane.input({ key: 'composer-text', text: 'alpha idea, refined', kind: 'change' })
   await pane.press({ key: 'composer-save' })
   expect(await shownText(pane)).toContain('alpha idea, refined')

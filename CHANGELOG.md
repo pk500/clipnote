@@ -2,6 +2,10 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.6.0 — 2026-12-11
+
+- Pin, Edit, Copy and Open are icons at the top right of each card; the row below keeps Label, Notebook and More
+
 ## 1.5.0 — 2026-12-11
 
 - **Double-click** a note's text to edit it right in its card (desktop app)

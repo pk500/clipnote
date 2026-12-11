@@ -1,6 +1,6 @@
 {
   "name": "clipnote",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Notes for Claude Code: save text, code, links and whole replies from your chats into notebooks, with #tags, search, pins, colors, comments, Claude-written titles and summaries, Ask-your-notes, notes Claude remembers in every chat, and two-way Markdown files.",
   "author": { "name": "Pankaj Kumar" },
   "license": "MIT",

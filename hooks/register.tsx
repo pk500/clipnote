@@ -2041,7 +2041,7 @@ export const register: Register = on => {
       ].filter(Boolean).join(' · ')
       const ownTags = note.tags ?? []
       const isEditing = composer?.mode === 'edit' && composer.id === id
-      const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : '', note.pinned ? '📌' : ''].join('')
+      const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : ''].join('')
       const border = note.color ? COLOR_THEME[note.color] : note.pinned ? 'warning' : undefined
 
       return (
@@ -2055,11 +2055,38 @@ export const register: Register = on => {
           borderColor={border}
           hover={{ borderColor: 'claude' }}
         >
-          <Box flexDirection="row" justifyContent="space-between" gap={1} marginTop={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1} marginTop={1}>
             <Box flexShrink={1}>
               <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
             </Box>
-            {badges ? <Text size="caption">{badges}</Text> : null}
+            {isEditing ? null : (
+              <Box flexDirection="row" alignItems="center" gap={1}>
+                {badges ? <Text size="caption">{badges}</Text> : null}
+                <Button
+                  key={`pin-${id}`}
+                  label={note.pinned ? 'Unpin' : 'Pin'}
+                  plain
+                  dimColor={!note.pinned}
+                  onPress={() => patchNote($, id, n => ({ ...n, pinned: !n.pinned }))}
+                >
+                  📌
+                </Button>
+                <Button key={`edit-${id}`} label="Edit" plain dimColor onPress={() => composeEdit($, note)}>✎</Button>
+                <Button
+                  key={`copy-${id}`}
+                  label="Copy"
+                  plain
+                  dimColor
+                  onPress={press =>
+                    $.ui.copy({ text: plainOf(note), surface: press.surface })
+                      .then(r => $.ui.toast(r.isCopied ? 'Copied' : 'Copy failed'))
+                  }
+                >
+                  ⧉
+                </Button>
+                <Button key={`open-${id}`} label="Open the chat it came from" plain dimColor onPress={press => openNote($, note, press.surface)}>↗</Button>
+              </Box>
+            )}
           </Box>
           {isEditing ? <Box marginBottom={1}>{composerCard}</Box> : null}
           {!isEditing && note.title ? (
@@ -2125,23 +2152,11 @@ export const register: Register = on => {
                 patchNote($, id, n => ({ ...n, notebook })).then(() => $.ui.toast(`Moved to ${notebook}`))
               }
             />
-            <Button key={`open-${id}`} onPress={press => openNote($, note, press.surface)}>↗ Open</Button>
-            <Button
-              key={`copy-${id}`}
-              onPress={press =>
-                $.ui.copy({ text: plainOf(note), surface: press.surface })
-                  .then(r => $.ui.toast(r.isCopied ? 'Copied' : 'Copy failed'))
-              }
-            >
-              ⧉ Copy
-            </Button>
             <Select
               key={`actions-${id}`}
               value="more"
               options={[
                 { value: 'more', label: 'More' },
-                { value: 'edit', label: '✎ Edit' },
-                { value: 'pin', label: note.pinned ? 'Unpin' : 'Pin to the top' },
                 { value: 'prompt', label: 'Use in prompt' },
                 { value: 'remember', label: note.remember ? 'Stop remembering' : 'Remember in every chat' },
                 { value: 'title', label: note.title ? 'New title from Claude' : 'Title from Claude' },
@@ -2313,7 +2328,7 @@ export const register: Register = on => {
           'The chips under the search: **🏷 Label** (also pinned, remembered, colors) · **📒 Notebook** · **↕ order / 🗓 group** · **⋯ More**',
           'Tags: write `#tags` in a note, or **⋯ More → Add tags**; click a **#tag** to see every note with it',
           'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…**)',
-          'On a card: **Label**, **Notebook**, **↗ Open**, **⧉ Copy**, and **More** (edit, pin, use in prompt, remember, title, tags, color, delete; **Undo** brings a note back)',
+          'On a card, top right: **📌** pin · **✎** edit · **⧉** copy · **↗** open the chat it came from. Below: **Label**, **Notebook** and **More** (use in prompt, remember, title, tags, color, delete; **Undo** brings a note back)',
           '**Double-click** a note’s text to edit it right in its card',
         ])}
         {feature('f-claude', '✨ Claude helps', [
