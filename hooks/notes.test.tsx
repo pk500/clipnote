@@ -106,13 +106,17 @@ const run = (args: Record<string, unknown>) => args as never
 const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') =>
   $.session.start({ cwd: '/', surface, isInteractive: true })
 
-// The pane opens on this chat's notes; most tests look at every chat's.
+// The pane opens on the list of chats; most tests look at every note.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const openPane = async ($: any, surface: 'desktop' | 'terminal' = 'desktop', isAllChats = true) => {
+const openPane = async ($: any, surface: 'desktop' | 'terminal' = 'desktop', isAllNotes = true) => {
   const pane = await $.ui.mount({ ...PANE, surface })
-  if (isAllChats && (await pane.findAll({ key: 'chat-filter' })).length > 0) await pane.select({ key: 'chat-filter', value: '__all__' })
+  if (!isAllNotes) return pane
+  if ((await pane.findAll({ key: 'back-home' })).length > 0) await pane.press({ key: 'back-home' })
+  if ((await pane.findAll({ key: 'chat-open-all' })).length > 0) await pane.press({ key: 'chat-open-all' })
   return pane
 }
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const more = (pane: any, value: string) => pane.select({ key: 'more-menu', value })
 
 // ---------------------------------------------------------------------------
 
@@ -234,10 +238,10 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   await pane.input({ key: 'search', text: 'alpha', kind: 'change' })
   expect(await shownText(pane)).not.toContain('beta idea')
   await pane.press({ key: 'clear-filters' })
-  // Reset goes back to this chat; the blog note was taken in another.
-  await pane.select({ key: 'chat-filter', value: '__all__' })
+  expect(await shownText(pane)).toContain('beta idea')
 
-  await pane.select({ key: 'project-filter', value: 'blog' })
+  // Search finds a project by its folder's name.
+  await pane.input({ key: 'search', text: 'blog', kind: 'change' })
   expect(await shownText(pane)).toContain('blog post idea')
   expect(await shownText(pane)).not.toContain('alpha idea')
   await pane.press({ key: 'clear-filters' })
@@ -247,7 +251,7 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   expect(await shownText(pane)).toContain('PINNED · 1')
 
   await pane.select({ key: `color-${alpha}`, value: 'red' })
-  await pane.select({ key: 'color-filter', value: 'red' })
+  await pane.select({ key: 'label-filter', value: 'color:red' })
   expect(await shownText(pane)).toContain('alpha idea')
   expect(await shownText(pane)).not.toContain('beta idea')
   await pane.press({ key: 'clear-filters' })
@@ -277,7 +281,7 @@ test('long notes get a title from Claude; Summarize files a summary note', async
   await $.command.run(run({ command: 'note', args: long }))
 
   const pane = await openPane($)
-  await pane.press({ key: 'summarize' })
+  await more(pane, 'summarize')
   expect(asked.some(p => p.startsWith('Write a title'))).toBe(true)
   const text = await shownText(pane)
   expect(text).toContain('Deploy checklist for shop')
@@ -290,7 +294,7 @@ test('Ask your notes answers from the notes and can save the answer', async ($, 
   engine(on, { notes: [{ id: 'd', text: 'We deploy on Fridays #deploy', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
   const pane = await openPane($)
-  await pane.press({ key: 'ask-open' })
+  await more(pane, 'ask')
   await pane.input({ key: 'ask-question', text: 'When do we deploy?' })
   expect(asked.at(-1)).toContain('We deploy on Fridays')
   expect(await shownText(pane)).toContain('You decided to deploy on Fridays.')
@@ -348,8 +352,7 @@ test('edits in the Markdown files come back: text, new sections, deletes', async
   files[path] = edited
 
   const pane = await openPane($)
-  await pane.press({ key: 'tools' })
-  await pane.press({ key: 'sync-now' })
+  await more(pane, 'sync')
   const text = await shownText(pane)
   expect(text).toContain('keep me, edited in Obsidian')
   expect(text).toContain('milk, eggs #home')
@@ -395,7 +398,7 @@ test('a new notebook can be made from the filter', async ($, on) => {
   await pane.select({ key: 'notebook-filter', value: '__new__' })
   await pane.input({ key: 'notebook-name', text: 'Project X' })
   expect(toasts).toContain('Notebook “Project X” ready')
-  expect(await shownText(pane)).toContain('No notes match these filters.')
+  expect(await shownText(pane)).toContain('No notes match')
   await pane.unmount()
 })
 
@@ -427,8 +430,7 @@ test('an older version\'s file (no markers) is rewritten, never read as deletes 
   const path = `${DIR}/Inbox.md`
   files[path] = '# Inbox\n\n_1 note · written by the clipnote mod._\n\n## 📝 2026-12-07 10:00\n\n_2026-12-07 10:00_\n\nold note\n\n---\n'
   const pane = await openPane($)
-  await pane.press({ key: 'tools' })
-  await pane.press({ key: 'sync-now' })
+  await more(pane, 'sync')
   expect(toasts).toContain('Markdown files and notes already match')
   expect((await shownText(pane)).match(/old note/g)?.length).toBe(1)
   expect(files[path]).toContain('<!-- note:o1 -->')
@@ -440,8 +442,7 @@ test('a new notebook file made by hand is read in', async ($, on) => {
   await start($)
   files[`${DIR}/Recipes.md`] = '# Recipes\n\n## Dal makhani\n\nSoak overnight. #food\n'
   const pane = await openPane($)
-  await pane.press({ key: 'tools' })
-  await pane.press({ key: 'sync-now' })
+  await more(pane, 'sync')
   const text = await shownText(pane)
   expect(text).toContain('Dal makhani')
   expect(text).toContain('Recipes · ')
@@ -469,8 +470,10 @@ test('an empty pane welcomes with every feature, restores an old backup, and add
   expect(await shownText(pane)).toContain('from before the rename')
   expect(await shownText(pane)).not.toContain('Welcome to Clipnote')
 
-  // With notes, the guide opens from the header and closes again.
-  await pane.press({ key: 'guide' })
+  // With notes, the pane opens on the chats; the guide opens from ⋯ More and closes again.
+  expect(await keys(pane)).toContain('chat-open-__files__')
+  await pane.press({ key: 'chat-open-all' })
+  await more(pane, 'guide')
   expect(await shownText(pane)).toContain('What Clipnote can do')
   await pane.press({ key: 'guide-examples' })
   expect(await shownText(pane)).toContain('Release checklist')
@@ -480,7 +483,7 @@ test('an empty pane welcomes with every feature, restores an old backup, and add
   await pane.press({ key: 'guide-close' })
   expect(await shownText(pane)).not.toContain('What Clipnote can do')
 
-  await pane.press({ key: 'guide' })
+  await more(pane, 'guide')
   await pane.press({ key: 'guide-folder' })
   expect(ran).toContain('open /Users/demo/Documents/Clipnote')
   await pane.unmount()
@@ -496,28 +499,45 @@ test('each chat keeps its own notes: this chat first, other chats by name, group
   // The first prompt names this chat.
   await $.prompt.submit(run({ text: 'How do I ship the invoice fix?\nmore detail' }))
 
+  // The pane opens on the list of chats.
   const pane = await openPane($, 'desktop', false)
-  expect(await shownText(pane)).toContain('No notes from this chat yet')
-  expect(await shownText(pane)).not.toContain('from the payments chat')
-  await pane.press({ key: 'show-all-chats' })
-  expect(await shownText(pane)).toContain('from the payments chat')
-  expect(await shownText(pane)).toContain('🗨 Payments rollout')
+  let home = await shownText(pane)
+  expect(home).toContain('No notes from this chat yet')
+  expect(home).toContain('🗨 Payments rollout')
+  expect(home).toContain('from the payments chat')
+  expect(home).toContain('1 note · ')
 
+  // A chat opens to its notes, and ← All chats goes back.
+  await pane.press({ key: 'chat-open-sess-2' })
+  expect(await keys(pane)).toContain('back-home')
+  expect(await shownText(pane)).toContain('🗨 Payments rollout')
+  expect(await shownText(pane)).toContain('from the payments chat')
+  await pane.press({ key: 'back-home' })
+
+  // A note saved from the list shows this chat's notes.
   await $.command.run(run({ command: 'note', args: 'here and now' }))
-  await pane.select({ key: 'chat-filter', value: 'here' })
   expect(await shownText(pane)).toContain('here and now')
   expect(await shownText(pane)).not.toContain('from the payments chat')
-  expect(await shownText(pane)).toContain('How do I ship the invoice fix?')
+  expect(await shownText(pane)).toContain('📍 How do I ship the invoice fix?')
+  await pane.press({ key: 'back-home' })
+  home = await shownText(pane)
+  expect(home.indexOf('This chat · How do I ship the invoice fix?')).toBeGreaterThan(-1)
+  expect(home.indexOf('This chat · How do I ship')).toBeLessThan(home.indexOf('Payments rollout'))
+  expect(home).not.toContain('No notes from this chat yet')
 
-  await pane.select({ key: 'chat-filter', value: 'sess-2' })
-  expect(await shownText(pane)).toContain('from the payments chat')
-  expect(await shownText(pane)).not.toContain('here and now')
+  // Searching from the list looks in every chat, grouped by chat.
+  await pane.input({ key: 'search', text: 'payments', kind: 'change' })
+  expect(await shownText(pane)).toContain('🗨 Payments rollout · 1 ›')
+  await pane.press({ key: 'section-open-sess-2' })
+  expect(await keys(pane)).toContain('back-home')
+  await pane.press({ key: 'back-home' })
+  await pane.press({ key: 'clear-filters' })
 
-  await pane.select({ key: 'chat-filter', value: '__all__' })
+  await pane.press({ key: 'chat-open-all' })
   await pane.select({ key: 'group-by', value: 'chat' })
   const grouped = await shownText(pane)
-  expect(grouped).toContain('📍 How do I ship the invoice fix? · 1')
-  expect(grouped).toContain('🗨 Payments rollout · 1')
+  expect(grouped).toContain('📍 How do I ship the invoice fix? · 1 ›')
+  expect(grouped).toContain('🗨 Payments rollout · 1 ›')
   expect(await keys(pane)).toContain('open-chat-sess-2')
 
   await pane.press({ key: 'rename-chat-sess-2' })

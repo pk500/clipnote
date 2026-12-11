@@ -65,20 +65,22 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 
 ## The Clipnote pane
 
-- **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **❔ Guide** in the header shows the same guide.
-- **Each chat keeps its own notes.** The pane opens on **📍 This chat**. The chat filter switches to **💬 All chats** or to any other chat by name. A chat is named after its first prompt, and **✎ Rename** gives it a name of your own.
+- **Chats first.** The pane opens on a list of every chat that has notes: this chat on top, then the rest, newest first (or by most notes, or A to Z). Each row shows the chat's name, how many notes and how recent, its latest note, and its labels at a glance.
+- **Click a chat** to see its notes. **← All chats** (`b`) goes back, **✎ Rename** names the chat, **↗ Open chat** jumps into it. **📚 All notes** shows everything at once. A chat is named after its first prompt.
+- **One top bar**: search, **＋** to write a note, and four chips: **🏷 Label**, **📒 Notebook**, **↕ order / 🗓 group**, and **⋯ More**. On the list of chats, search and filters look in every chat and group what they find by chat; inside a chat they look in that chat.
+- **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **⋯ More → ❔ What Clipnote can do** shows the same guide.
 - **Labels** mark where a note stands: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done. **＋ New label…** makes your own; start it with an emoji for its icon (🚀 Shipped). Set a label from **🏷 Label…** on any card.
 - **Tags**: write `#tags` in a note, or add them from **⋯ More → Add tags** (and take them off there). Click a tag to see every note with it.
-- **Group by** day (Pinned, Today, Yesterday, This week, Earlier), chat, label or notebook.
+- **Group** a chat's notes by day (Pinned, Today, Yesterday, This week, Earlier), label or notebook; **📚 All notes** can also group by chat.
 - **Cards** show their label, notebook, project, age and chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
 - **Search** across titles, comments, text, labels, tags and project names.
-- **Filters**: chat, notebook, label (also pinned, remembered, no label), project, color and tag.
+- **Filters**: label (also pinned, remembered, no label, and color), notebook and tag. **✕ Clear filters** (`r`) clears them.
 - **Click a note's title or its top line** to open the chat it came from.
 - **On each card**: **🏷 Label…**, **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook, Label, Color and Add tags.
 - **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
 - **Undo** appears after a delete, including Delete all.
-- **⋯ Export, backup, sync** at the bottom holds the file tools.
-- **Keys**, while the pane has focus: `n` new note · `a` ask · `s` summarize · `u` undo · `r` reset filters · `g` guide · `Esc` back to the chat.
+- **⋯ More** holds ✨ Summarize, 🔎 Ask, the guide, Open notes folder, Export, Back up, Restore, Sync and Delete (which asks first).
+- **Keys**, while the pane has focus: `n` new note · `b` back to the chats · `u` undo · `r` clear filters · `Esc` back to the chat.
 - The status line shows how many notes you have (`📝 12 notes · 🧠 2`).
 
 ## Claude's help

@@ -78,7 +78,7 @@ const findLabel = (raw: string, labels: Label[] = labelCache) => {
   return labels.find(l => l.id.toLowerCase().replace(/[\s_-]+/g, '') === key || l.name.toLowerCase().replace(/[\s_-]+/g, '') === key)
 }
 
-const DEFAULT_VIEW: View = { notebook: '', scope: 'all', chat: HERE, status: '', groupBy: 'day', tag: '', query: '', project: '', color: '' }
+const DEFAULT_VIEW: View = { notebook: '', scope: 'all', chat: '', status: '', groupBy: 'day', tag: '', query: '', project: '', color: '' }
 
 /** A stored view, with 1.0's scope moved to the chat and label filters. */
 const viewOf = (stored: Partial<View> | null | undefined): View => {
@@ -236,7 +236,7 @@ const matches = (n: Note, view: View, here: string) => {
   if (view.scope === 'remembered' && !n.remember) return false
   if (view.chat === HERE && n.sessionId !== here) return false
   if (view.chat === FROM_FILES && n.sessionId) return false
-  if (view.chat && view.chat !== HERE && view.chat !== FROM_FILES && n.sessionId !== view.chat) return false
+  if (view.chat && view.chat !== ALL && view.chat !== HERE && view.chat !== FROM_FILES && n.sessionId !== view.chat) return false
   if (view.status === NO_LABEL && n.status) return false
   if (view.status === ONLY_PINNED && !n.pinned) return false
   if (view.status === ONLY_REMEMBERED && !n.remember) return false
@@ -536,7 +536,7 @@ const noteHolding = (list: Note[], text: string) => {
 async function showInPane($: EngineInterface, note?: Note) {
   if (note) {
     const key = (note.title ?? plainOf(note).split('\n').find(l => l.trim() !== '') ?? '').trim().slice(0, 40)
-    await update($, viewRef, (v): View => ({ ...viewOf(v), chat: '', notebook: '', status: '', tag: '', project: '', color: '', query: key }))
+    await update($, viewRef, (v): View => ({ ...viewOf(v), chat: note.sessionId || FROM_FILES, notebook: '', status: '', tag: '', project: '', color: '', query: key }))
     await update($, expandedRef, ids => [...new Set([...(ids ?? []), note.id])])
   } else {
     await update($, viewRef, v => ({ ...viewOf(v), chat: HERE, query: '' }))
@@ -1001,6 +1001,10 @@ async function addNote($: EngineInterface, draft: Draft, options: { isQuiet?: bo
   await $.state.set(undoRef, null)
   if (!options.isQuiet) {
     $.ui.toast(`Added to ${note.notebook}`)
+    await update($, viewRef, (v): View => {
+      const view = viewOf(v)
+      return view.chat === '' && view.query.trim() === '' ? { ...view, chat: HERE } : view
+    })
     void $.ui.open({ id: PANE, title: TITLE })
   }
   if (!note.title) void autoTitle($, note.id)
@@ -1586,7 +1590,6 @@ export const register: Register = on => {
     const { value: busy = '' } = await $.state.get(busyRef)
     const { value: confirmClear = false } = await $.state.get(confirmRef)
     const { value: ask = null } = await $.state.get(askRef)
-    const { value: isToolsOpen = false } = await $.state.get(toolsRef)
     const { value: isGuideOpen = false } = await $.state.get(guideRef)
     const isEmpty = list.length === 0
     const showGuide = isEmpty || isGuideOpen
@@ -1598,150 +1601,181 @@ export const register: Register = on => {
 
     const setView = (patch: Partial<View>) => update($, viewRef, v => ({ ...viewOf(v), ...patch }))
     const allBooks = [...new Set([...books, ...list.map(notebookOf)])]
-    const projects = [...new Set(list.map(n => folderName(n.cwd)).filter((p): p is string => Boolean(p)))].sort()
-    const countIn = (b: string) => list.filter(n => notebookOf(n) === b).length
-    const shown = ordered(list).filter(n => matches(n, view, here))
     const chatIds: string[] = []
     for (const n of ordered(list)) if (n.sessionId && !chatIds.includes(n.sessionId)) chatIds.push(n.sessionId)
     const chatName = (id: string) => chatLabel(chats, list, id, here)
-    const countWhere = (test: (n: Note) => boolean) => list.filter(test).length
-    const hereCount = countWhere(n => n.sessionId === here)
-    const fileCount = countWhere(n => !n.sessionId)
-    const chatOf = view.chat === HERE ? here : view.chat !== FROM_FILES ? view.chat : ''
-    const filtered = JSON.stringify({ ...view, query: view.query.trim() }) !== JSON.stringify(DEFAULT_VIEW)
+    const isHome = view.chat === ''
+    const chatOf = view.chat === HERE ? here : view.chat !== FROM_FILES && view.chat !== ALL ? view.chat : ''
+    // The notes of the chat on screen, before the other filters.
+    const inView = (n: Note) => matches(n, { ...DEFAULT_VIEW, chat: view.chat }, here)
+    const scoped = list.filter(inView)
+    const shown = ordered(list).filter(n => matches(n, view, here))
+    const countWhere = (test: (n: Note) => boolean) => scoped.filter(test).length
+    const filterKeys = ['query', 'notebook', 'status', 'tag', 'project', 'color'] as const
+    const hasFilters = filterKeys.some(k => (k === 'query' ? view.query.trim() : view[k]) !== '')
+    const groupBy: View['groupBy'] = isHome ? 'chat' : view.groupBy === 'chat' && view.chat !== ALL ? 'day' : view.groupBy
+    const clearFilters = () => setView({ query: '', notebook: '', status: '', tag: '', project: '', color: '' })
 
-    // ---- header ----
+    // ---- top bar: search, add, four chips ----
 
-    const header = (
-      <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
-        <Box flexDirection="row" gap={1} alignItems="center">
-          <Text size="heading" weight="bold">📎 Clipnote</Text>
-          <Text dimColor size="caption">{list.length} saved</Text>
+    const searchRow = (
+      <Box flexDirection="row" gap={1} alignItems="center">
+        <Box flexGrow={1} flexDirection="column">
+          <Input
+            key="search"
+            placeholder={isHome ? '🔍 Search all notes, #tags, projects…' : view.chat === ALL ? '🔍 Search every note…' : '🔍 Search this chat’s notes…'}
+            value={view.query}
+            submitLabel="search"
+            onInput={query => void setView({ query })}
+            onSubmit={query => void setView({ query })}
+          />
         </Box>
-        <Box flexDirection="row" gap={1}>
-          <Button key="new-note" variant="primary" hotkey="n" onPress={() => composeNew($, { kind: 'manual' })}>
-            ＋ New
-          </Button>
-          {list.length > 0 ? (
-            <Button key="ask-open" hotkey="a" onPress={() => $.state.set(askRef, ask ? null : { question: '', answer: '', count: 0, isBusy: false })}>
-              🔎 Ask
-            </Button>
-          ) : null}
-          {list.length > 0 ? (
-            <Button key="summarize" hotkey="s" onPress={() => summarize($, shown, view)} dimColor={shown.length === 0 || busy !== ''}>
-              ✨ Summarize{filtered ? ` ${shown.length}` : ''}
-            </Button>
-          ) : null}
-          {list.length > 0 ? (
-            <Button key="guide" hotkey="g" dimColor={!isGuideOpen} onPress={() => $.state.set(guideRef, !isGuideOpen)}>
-              ❔ Guide
-            </Button>
-          ) : null}
-        </Box>
+        <Button key="new-note" variant="primary" hotkey="n" onPress={() => composeNew($, { kind: 'manual' })}>＋</Button>
       </Box>
     )
 
-    // ---- filters ----
-
-    const toolbar = (
-      <Box flexDirection="column" gap={1} marginTop={1}>
-        <Input
-          key="search"
-          placeholder="🔍 Search notes, #tags, projects…"
-          value={view.query}
-          submitLabel="search"
-          onInput={query => void setView({ query })}
-          onSubmit={query => void setView({ query })}
+    const labelValue = view.status || (view.color ? `color:${view.color}` : ALL)
+    const deleteLabel = isHome && !hasFilters ? `🗑 Delete all ${list.length} notes…` : `🗑 Delete these ${shown.length} notes…`
+    const chips = (
+      <Box flexDirection="row" gap={1} flexWrap="wrap" marginTop={1}>
+        <Select
+          key="label-filter"
+          value={labelValue}
+          options={[
+            { value: ALL, label: '🏷 Label' },
+            ...labels.map(l => ({ value: l.id, label: `${labelText(l)} (${countWhere(n => n.status === l.id)})` })),
+            { value: NO_LABEL, label: `— No label (${countWhere(n => !n.status)})` },
+            { value: ONLY_PINNED, label: `📌 Pinned (${countWhere(n => !!n.pinned)})` },
+            { value: ONLY_REMEMBERED, label: `🧠 Remembered (${countWhere(n => !!n.remember)})` },
+            ...COLORS.map(c => ({ value: `color:${c}`, label: `${COLOR_DOT[c]} ${c[0]?.toUpperCase()}${c.slice(1)} notes (${countWhere(n => n.color === c)})` })),
+            { value: NEW_LABEL, label: '＋ New label…' },
+          ]}
+          onSelect={value => {
+            if (value === NEW_LABEL) return void $.state.set(namingRef, { kind: 'label', target: '' })
+            if (value.startsWith('color:')) {
+              const c = value.slice(6)
+              return void setView({ color: isColor(c) ? c : '', status: '' })
+            }
+            void setView({ status: value === ALL ? '' : value, color: '', scope: 'all' })
+          }}
         />
-        <Box flexDirection="row" gap={1} flexWrap="wrap">
+        <Select
+          key="notebook-filter"
+          value={view.notebook || ALL}
+          options={[
+            { value: ALL, label: '📒 Notebook' },
+            ...allBooks.map(b => ({ value: b, label: `📒 ${b} (${countWhere(n => notebookOf(n) === b)})` })),
+            { value: NEW_NOTEBOOK, label: '＋ New notebook…' },
+          ]}
+          onSelect={value => {
+            if (value === NEW_NOTEBOOK) {
+              void openComposer($, { mode: 'new', text: '', comment: '', title: '', notebook: INBOX, kind: 'manual', isNamingNotebook: true })
+              return
+            }
+            void setView({ notebook: value === ALL ? '' : value })
+          }}
+        />
+        {isHome && !hasFilters ? (
           <Select
-            key="chat-filter"
-            value={view.chat || ALL}
+            key="sort-chats"
+            value={view.sort ?? 'recent'}
             options={[
-              { value: HERE, label: `📍 This chat (${hereCount})` },
-              { value: ALL, label: `💬 All chats (${list.length})` },
-              ...chatIds
-                .filter(id => id !== here)
-                .map(id => ({ value: id, label: `🗨 ${clipLine(chatName(id), 40)} (${countWhere(n => n.sessionId === id)})` })),
-              ...(fileCount > 0 ? [{ value: FROM_FILES, label: `📄 Written in the files (${fileCount})` }] : []),
+              { value: 'recent', label: '↕ Latest first' },
+              { value: 'count', label: '↕ Most notes' },
+              { value: 'name', label: '↕ A to Z' },
             ]}
-            onSelect={value => void setView({ chat: value === ALL ? '' : value, scope: 'all' })}
+            onSelect={value => void setView({ sort: value === 'count' || value === 'name' ? value : 'recent' })}
           />
-          <Select
-            key="notebook-filter"
-            value={view.notebook || ALL}
-            options={[
-              { value: ALL, label: `📚 All notebooks (${list.length})` },
-              ...allBooks.map(b => ({ value: b, label: `📒 ${b} (${countIn(b)})` })),
-              { value: NEW_NOTEBOOK, label: '＋ New notebook…' },
-            ]}
-            onSelect={value => {
-              if (value === NEW_NOTEBOOK) {
-                void openComposer($, { mode: 'new', text: '', comment: '', title: '', notebook: INBOX, kind: 'manual', isNamingNotebook: true })
-                return
-              }
-              void setView({ notebook: value === ALL ? '' : value })
-            }}
-          />
-          <Select
-            key="label-filter"
-            value={view.status || ALL}
-            options={[
-              { value: ALL, label: '🏷 Any label' },
-              ...labels.map(l => ({ value: l.id, label: `${labelText(l)} (${countWhere(n => n.status === l.id)})` })),
-              { value: NO_LABEL, label: `— No label (${countWhere(n => !n.status)})` },
-              { value: ONLY_PINNED, label: '📌 Pinned' },
-              { value: ONLY_REMEMBERED, label: '🧠 Remembered' },
-              { value: NEW_LABEL, label: '＋ New label…' },
-            ]}
-            onSelect={value => {
-              if (value === NEW_LABEL) return void $.state.set(namingRef, { kind: 'label', target: '' })
-              void setView({ status: value === ALL ? '' : value, scope: 'all' })
-            }}
-          />
+        ) : (
           <Select
             key="group-by"
-            value={view.groupBy}
+            value={isHome ? 'chat' : view.groupBy === 'chat' && view.chat !== ALL ? 'day' : view.groupBy}
             options={[
-              { value: 'day', label: '🗓 Group by day' },
-              { value: 'chat', label: '🗨 Group by chat' },
-              { value: 'label', label: '🏷 Group by label' },
-              { value: 'notebook', label: '📒 Group by notebook' },
+              ...(isHome ? [] : [{ value: 'day', label: '🗓 By day' }]),
+              ...(isHome || view.chat === ALL ? [{ value: 'chat', label: '🗨 By chat' }] : []),
+              ...(isHome ? [] : [{ value: 'label', label: '🏷 By label' }, { value: 'notebook', label: '📒 By notebook' }]),
             ]}
             onSelect={value => void setView({ groupBy: value as View['groupBy'] })}
           />
-          {projects.length > 1 ? (
-            <Select
-              key="project-filter"
-              value={view.project || ALL}
-              options={[{ value: ALL, label: '📁 All projects' }, ...projects.map(p => ({ value: p, label: `📁 ${p}` }))]}
-              onSelect={value => void setView({ project: value === ALL ? '' : value })}
-            />
-          ) : null}
-          <Select
-            key="color-filter"
-            value={view.color || ALL}
-            options={[{ value: ALL, label: '🎨 Any color' }, ...COLORS.map(c => ({ value: c, label: `${COLOR_DOT[c]} ${c}` }))]}
-            onSelect={value => void setView({ color: isColor(value) ? value : '' })}
-          />
-          {view.tag ? (
-            <Button key="clear-tag" onPress={() => setView({ tag: '' })}>#{view.tag} ✕</Button>
-          ) : null}
-          {filtered ? (
-            <Button key="clear-filters" plain dimColor hotkey="r" onPress={() => $.state.set(viewRef, DEFAULT_VIEW)}>
-              Reset filters
-            </Button>
+        )}
+        <Select
+          key="more-menu"
+          value="more"
+          options={[
+            { value: 'more', label: '⋯ More' },
+            { value: 'summarize', label: `✨ Summarize ${shown.length} note${shown.length === 1 ? '' : 's'}` },
+            { value: 'ask', label: '🔎 Ask your notes' },
+            { value: 'guide', label: isGuideOpen ? '❔ Hide the guide' : '❔ What Clipnote can do' },
+            { value: 'folder', label: '📂 Open notes folder' },
+            { value: 'export', label: '⤓ Export for Obsidian / Notion' },
+            { value: 'backup', label: '💾 Back up now' },
+            { value: 'restore', label: '↺ Restore latest backup' },
+            { value: 'sync', label: '⇅ Sync Markdown files now' },
+            { value: 'delete', label: deleteLabel },
+          ]}
+          onSelect={async value => {
+            if (value === 'summarize') return void summarize($, shown, view)
+            if (value === 'ask') return void $.state.set(askRef, { question: '', answer: '', count: 0, isBusy: false })
+            if (value === 'guide') return void $.state.set(guideRef, !isGuideOpen)
+            if (value === 'folder') return void openFolder($)
+            if (value === 'export') {
+              const { dir, count } = await exportNotes($)
+              return void $.ui.toast(`Exported ${count} notes to ${dir}`)
+            }
+            if (value === 'backup') {
+              const { path, count } = await backup($)
+              return void $.ui.toast(`Backed up ${count} notes to ${path}`)
+            }
+            if (value === 'restore') return void restoreLatest($)
+            if (value === 'sync') {
+              const n = await pullFileEdits($)
+              if (n === 0) $.ui.toast('Markdown files and notes already match')
+              return
+            }
+            if (value === 'delete') return void $.state.set(confirmRef, true)
+          }}
+        />
+      </Box>
+    )
+
+    const activeFilters = hasFilters ? (
+      <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap" marginTop={1}>
+        <Text dimColor size="caption">{shown.length} match{shown.length === 1 ? '' : 'es'}</Text>
+        {view.tag ? <Button key="clear-tag" onPress={() => setView({ tag: '' })}>#{view.tag} ✕</Button> : null}
+        {view.project ? <Button key="clear-project" onPress={() => setView({ project: '' })}>📁 {view.project} ✕</Button> : null}
+        <Button key="clear-filters" plain dimColor hotkey="r" onPress={clearFilters}>✕ Clear filters</Button>
+      </Box>
+    ) : null
+
+    // ---- a chat's own heading, with the way back ----
+
+    const chatNotes = chatOf ? list.filter(n => n.sessionId === chatOf) : []
+    const chatHeading = isHome ? null : (
+      <Box flexDirection="column" marginTop={1}>
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
+          <Button key="back-home" plain hotkey="b" onPress={() => setView({ chat: '', groupBy: 'day' })}>
+            ← All chats
+          </Button>
+          {chatOf ? (
+            <Box flexDirection="row" gap={1}>
+              <Button key="rename-chat" plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: chatOf })}>✎ Rename</Button>
+              {chatOf !== here && chatNotes[0] ? (
+                <Button key="open-chat" plain dimColor onPress={press => openNote($, chatNotes[0] as Note, press.surface)}>↗ Open chat</Button>
+              ) : null}
+            </Box>
           ) : null}
         </Box>
-        {chatOf ? (
-          <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
-            <Text dimColor size="caption">{view.chat === HERE ? '📍 This chat:' : '🗨 Chat:'}</Text>
-            <Text size="caption" weight="semibold" wrap="truncate-end">{chatName(chatOf)}</Text>
-            <Button key="rename-chat" plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: chatOf })}>
-              ✎ Rename
-            </Button>
-          </Box>
-        ) : null}
+        <Text size="heading" weight="semibold" wrap="truncate-end">
+          {view.chat === ALL ? '📚 All notes' : view.chat === FROM_FILES ? '📄 Written in the files' : `${chatOf === here ? '📍' : '🗨'} ${chatName(chatOf)}`}
+        </Text>
+        <Text dimColor size="caption">
+          {[
+            `${scoped.length} note${scoped.length === 1 ? '' : 's'}`,
+            chatOf === here ? 'this chat' : undefined,
+            chatOf && chatNotes[0] ? folderName(chatNotes[0].cwd) : undefined,
+            view.chat === ALL ? `${chatIds.length} chat${chatIds.length === 1 ? '' : 's'}` : undefined,
+          ].filter(Boolean).join(' · ')}
+        </Text>
       </Box>
     )
 
@@ -1928,7 +1962,7 @@ export const register: Register = on => {
         `${KIND_ICON[note.kind ?? 'text']} ${notebookOf(note)}`,
         folderName(note.cwd),
         ago(note.at, now),
-        note.sessionId === here ? 'this chat' : note.sessionId && view.groupBy !== 'chat' && !view.chat ? `🗨 ${clipLine(chatName(note.sessionId), 28)}` : undefined,
+        note.sessionId === here ? 'this chat' : note.sessionId && groupBy !== 'chat' && view.chat === ALL ? `🗨 ${clipLine(chatName(note.sessionId), 28)}` : undefined,
         note.updatedAt ? 'edited' : undefined,
       ].filter(Boolean).join(' · ')
       const label = labelOf(note)
@@ -2114,7 +2148,7 @@ export const register: Register = on => {
     // By day (pinned first), or by chat, label or notebook.
     type Section = { key: string; name: string; items: Note[]; chat?: string }
     const sections: Section[] = []
-    if (view.groupBy === 'day') {
+    if (groupBy === 'day') {
       for (const n of shown) {
         const name = n.pinned ? 'Pinned' : groupOf(n.at, now)
         const last = sections[sections.length - 1]
@@ -2124,11 +2158,11 @@ export const register: Register = on => {
     } else {
       const byKey = new Map<string, Section>()
       const sectionOf = (n: Note): Omit<Section, 'items'> => {
-        if (view.groupBy === 'chat') {
+        if (groupBy === 'chat') {
           if (!n.sessionId) return { key: FROM_FILES, name: '📄 Written in the files' }
           return { key: n.sessionId, name: `${n.sessionId === here ? '📍' : '🗨'} ${chatName(n.sessionId)}`, chat: n.sessionId }
         }
-        if (view.groupBy === 'label') {
+        if (groupBy === 'label') {
           const l = labelOf(n)
           return l ? { key: l.id, name: labelText(l) } : { key: NO_LABEL, name: 'No label' }
         }
@@ -2141,8 +2175,8 @@ export const register: Register = on => {
         else byKey.set(head.key, { ...head, items: [n] })
       }
       const order =
-        view.groupBy === 'chat' ? [here, ...chatIds.filter(c => c !== here), FROM_FILES]
-          : view.groupBy === 'label' ? [...labels.map(l => l.id), NO_LABEL]
+        groupBy === 'chat' ? [here, ...chatIds.filter(c => c !== here), FROM_FILES]
+          : groupBy === 'label' ? [...labels.map(l => l.id), NO_LABEL]
             : allBooks
       sections.push(...[...byKey.values()].sort((a, b) => {
         const ia = order.indexOf(a.key)
@@ -2207,17 +2241,18 @@ export const register: Register = on => {
           'Or just tell Claude: *save this to my notes*',
         ])}
         {feature('f-organize', '🗂 Organize', [
-          'Each chat keeps its own notes: the pane opens on **📍 This chat**; pick **💬 All chats** or another chat to see the rest, and **✎ Rename** a chat',
+          'The pane opens on your **chats**: every chat that has notes, newest first. Click one to see its notes, **← All chats** to go back, **📚 All notes** for everything',
+          '**✎ Rename** a chat, or **↗ Open chat** to jump back into it',
           'Labels: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done, or **＋ New label…** (e.g. 🚀 Shipped). Set one from **🏷 Label…** on a card',
-          '**Group by** day, chat, label or notebook',
+          'The chips under the search: **🏷 Label** (also pinned, remembered, colors) · **📒 Notebook** · **↕ order / 🗓 group** · **⋯ More**',
           'Tags: write `#tags` in a note, or **⋯ More → Add tags**; click a **#tag** to see every note with it',
           'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…**)',
           '**⋯ More** on a card: edit, 📌 pin, color, move, ✨ new title, delete (**Undo** brings it back)',
         ])}
         {feature('f-claude', '✨ Claude helps', [
           'Long notes get a short title written by Claude',
-          '**✨ Summarize** turns the notes in view into one note with key points and to-dos',
-          '**🔎 Ask** a question and Claude answers from your notes only, naming the notes it used',
+          '**⋯ More → ✨ Summarize** turns the notes in view into one note with key points and to-dos',
+          '**⋯ More → 🔎 Ask** a question and Claude answers from your notes only, naming the notes it used',
           '**🧠 Remember in every chat**: Claude keeps that note in mind in new chats',
           'Ask Claude about something you saved and it searches your notes',
         ])}
@@ -2227,133 +2262,201 @@ export const register: Register = on => {
         ])}
         {feature('f-files', '📄 Your files', [
           `Every notebook is a Markdown file in \`~/${MD_DIR}/\`: edit it in any editor and the changes come back here`,
-          '**⋯ Export, backup, sync** at the bottom: export to Obsidian / Notion, back up, restore',
+          '**⋯ More**: export to Obsidian / Notion, back up, restore, sync the files',
           'A backup is saved every day by itself',
         ])}
         {feature('f-keys', '⌨️ Commands and keys', [
           '`/notes` open · `/note` add · `/notes-ask` ask · `/notes-export` · `/notes-backup` · `/notes-restore`',
-          'In this pane: **n** new · **a** ask · **s** summarize · **u** undo · **r** reset filters · **g** guide · **Esc** back to chat',
+          'In this pane: **n** new · **b** back to chats · **u** undo · **r** clear filters · **Esc** back to chat',
         ])}
       </Box>
     ) : null
 
-    const isOnlyThisChat = JSON.stringify({ ...view, query: view.query.trim() }) === JSON.stringify({ ...DEFAULT_VIEW, groupBy: view.groupBy })
-    const emptyState =
-      list.length > 0 && shown.length === 0 ? (
-        isOnlyThisChat ? (
-          <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderDimColor flexDirection="column" gap={1}>
-            <Text weight="semibold">No notes from this chat yet</Text>
-            <Text dimColor>Select text in a reply → right-click → 📝 Add to notes. Your {list.length} other notes are in the other chats.</Text>
-            <Box flexDirection="row" gap={1} flexWrap="wrap">
-              <Button key="show-all-chats" variant="primary" onPress={() => setView({ chat: '' })}>
-                💬 Show all chats ({list.length})
+    // ---- the list of chats ----
+
+    type ChatRow = { id: string; name: string; icon: string; items: Note[] }
+    const rows: ChatRow[] = [
+      ...chatIds.map(id => ({
+        id,
+        name: chatName(id),
+        icon: id === here ? '📍' : '🗨',
+        items: ordered(list).filter(n => n.sessionId === id),
+      })),
+      ...(list.some(n => !n.sessionId)
+        ? [{ id: FROM_FILES, name: 'Written in the files', icon: '📄', items: ordered(list).filter(n => !n.sessionId) }]
+        : []),
+    ]
+    const latestOf = (r: ChatRow) => Math.max(...r.items.map(n => Date.parse(n.updatedAt ?? n.at) || 0))
+    const sort = view.sort ?? 'recent'
+    rows.sort((a, b) => {
+      if (a.id === here) return -1
+      if (b.id === here) return 1
+      if (sort === 'count') return b.items.length - a.items.length || latestOf(b) - latestOf(a)
+      if (sort === 'name') return a.name.localeCompare(b.name)
+      return latestOf(b) - latestOf(a)
+    })
+
+    const chatRow = (r: ChatRow) => {
+      const open = () => setView({ chat: r.id === here ? HERE : r.id, groupBy: 'day' })
+      const latest = r.items.find(n => !n.pinned) ?? r.items[0]
+      const preview = latest ? (latest.title ?? plainOf(latest).split('\n').find(l => l.trim() !== '') ?? '') : ''
+      const tally = labels
+        .map(l => ({ l, n: r.items.filter(n => n.status === l.id).length }))
+        .filter(x => x.n > 0)
+        .map(x => `${x.l.icon} ${x.n}`)
+      const pinned = r.items.filter(n => n.pinned).length
+      const facts = [
+        latest ? folderName(latest.cwd) : undefined,
+        ...tally,
+        pinned > 0 ? `📌 ${pinned}` : undefined,
+      ].filter(Boolean).join(' · ')
+      return (
+        <Box
+          key={`chat-row-${r.id}`}
+          flexDirection="column"
+          marginTop={1}
+          paddingX={1}
+          borderStyle="round"
+          {...(r.id === here ? { borderColor: 'claude' as const } : { borderDimColor: true })}
+          hover={{ borderColor: 'claude' }}
+        >
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+            <Box flexShrink={1}>
+              <Button key={`chat-open-${r.id}`} plain onPress={open}>
+                <Text weight="semibold" wrap="truncate-end">{r.icon} {r.id === here ? `This chat · ${r.name}` : r.name}</Text>
               </Button>
-              <Button key="show-by-chat" onPress={() => setView({ chat: '', groupBy: 'chat' })}>🗨 Group by chat</Button>
             </Box>
+            <Text size="caption" dimColor>
+              {r.items.length} note{r.items.length === 1 ? '' : 's'} · {latest ? ago(latest.updatedAt ?? latest.at, now) : ''}
+            </Text>
           </Box>
-        ) : (
-          <Box marginTop={1}>
-            <Text dimColor>No notes match these filters.</Text>
+          {preview ? (
+            <Button key={`chat-peek-${r.id}`} plain dimColor onPress={open}>
+              <Text size="caption" dimColor wrap="truncate-end">{clipLine(preview, 90)}</Text>
+            </Button>
+          ) : null}
+          {facts ? <Text size="caption" dimColor wrap="truncate-end">{facts}</Text> : null}
+        </Box>
+      )
+    }
+
+    const chatList =
+      isHome && !hasFilters && list.length > 0 ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Box flexDirection="row" justifyContent="space-between" alignItems="center">
+            <Text size="caption" weight="semibold" dimColor>
+              CHATS · {rows.length}
+            </Text>
+            <Button key="chat-open-all" plain dimColor onPress={() => setView({ chat: ALL, groupBy: 'day' })}>
+              📚 All {list.length} notes →
+            </Button>
           </Box>
-        )
+          {list.some(n => n.sessionId === here) ? null : (
+            <Box marginTop={1} paddingX={1} borderStyle="round" borderDimColor flexDirection="column">
+              <Text size="caption" dimColor>📍 No notes from this chat yet. Select text in a reply → right-click → 📝 Add to notes.</Text>
+            </Box>
+          )}
+          {rows.map(chatRow)}
+        </Box>
       ) : null
 
-    const tools = isToolsOpen ? (
-      <Box flexDirection="row" gap={1} flexWrap="wrap" marginTop={1}>
-        <Button
-          key="export"
-          onPress={async () => {
-            const { dir, count } = await exportNotes($)
-            $.ui.toast(`Exported ${count} notes to ${dir}`)
-          }}
-        >
-          ⤓ Export for Obsidian / Notion
-        </Button>
-        <Button
-          key="backup"
-          onPress={async () => {
-            const { path, count } = await backup($)
-            $.ui.toast(`Backed up ${count} notes to ${path}`)
-          }}
-        >
-          💾 Back up now
-        </Button>
-        <Button key="restore" onPress={() => restoreLatest($)}>
-          ↺ Restore latest backup
-        </Button>
-        <Button
-          key="sync-now"
-          onPress={async () => {
-            const n = await pullFileEdits($)
-            if (n === 0) $.ui.toast('Markdown files and notes already match')
-          }}
-        >
-          ⇅ Sync files now
-        </Button>
-        <Button
-          key="clear-all"
-          dimColor={!confirmClear}
-          onPress={async () => {
-            if (!confirmClear) {
-              await $.state.set(confirmRef, true)
-              return
-            }
-            await $.state.set(confirmRef, false)
-            await deleteNotes($, new Set(shown.map(n => n.id)), filtered ? `${shown.length} notes deleted` : 'All notes deleted')
-          }}
-        >
-          {confirmClear ? `Press again to delete ${shown.length}` : filtered ? `🗑 Delete these ${shown.length}` : '🗑 Delete all'}
-        </Button>
+    const isChatEmpty = !isHome && scoped.length === 0
+    const emptyState =
+      list.length > 0 && shown.length === 0 && !(isHome && !hasFilters) ? (
+        <Box marginTop={1} paddingX={1} paddingY={1} borderStyle="round" borderDimColor flexDirection="column" gap={1}>
+          {isChatEmpty ? (
+            <Box flexDirection="column" gap={1}>
+              <Text weight="semibold">No notes from this chat yet</Text>
+              <Text dimColor>Select text in a reply → right-click → 📝 Add to notes, or press ＋ to write one.</Text>
+            </Box>
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              <Text weight="semibold">No notes match</Text>
+              <Button key="empty-clear" onPress={clearFilters}>✕ Clear filters</Button>
+            </Box>
+          )}
+        </Box>
+      ) : null
+
+    const confirmBar = confirmClear ? (
+      <Box marginTop={1} paddingX={1} borderStyle="round" borderColor="error" flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
+        <Text>🗑 Delete {isHome && !hasFilters ? `all ${list.length}` : shown.length} note{shown.length === 1 ? '' : 's'}? Undo can bring them back.</Text>
+        <Box flexDirection="row" gap={1}>
+          <Button
+            key="clear-all"
+            variant="primary"
+            onPress={async () => {
+              await $.state.set(confirmRef, false)
+              await deleteNotes($, new Set(shown.map(n => n.id)), isHome && !hasFilters ? 'All notes deleted' : `${shown.length} notes deleted`)
+            }}
+          >
+            Delete
+          </Button>
+          <Button key="clear-cancel" plain dimColor onPress={() => $.state.set(confirmRef, false)}>Cancel</Button>
+        </Box>
       </Box>
     ) : null
+
+    const notesList = isHome && !hasFilters ? null : sections.map(sec => (
+      <Box key={`section-${sec.key}`} flexDirection="column" marginTop={1}>
+        <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+          {sec.chat || (isHome && sec.key === FROM_FILES) ? (
+            <Button
+              key={`section-open-${sec.key}`}
+              plain
+              dimColor
+              onPress={() => setView({ chat: sec.key === here ? HERE : sec.key, groupBy: 'day' })}
+            >
+              <Text size="caption" weight="semibold">{sec.name} · {sec.items.length} ›</Text>
+            </Button>
+          ) : (
+            <Text size="caption" weight="semibold" dimColor>
+              {groupBy === 'day' ? sec.name.toUpperCase() : sec.name} · {sec.items.length}
+            </Text>
+          )}
+          {sec.chat ? (
+            <Button key={`rename-chat-${sec.chat}`} plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: sec.chat ?? '' })}>
+              ✎
+            </Button>
+          ) : null}
+          {sec.chat && sec.chat !== here && sec.items[0] ? (
+            <Button key={`open-chat-${sec.chat}`} plain dimColor onPress={press => openNote($, sec.items[0] as Note, press.surface)}>
+              ↗ Open chat
+            </Button>
+          ) : null}
+        </Box>
+        {sec.items.map(card)}
+      </Box>
+    ))
 
     const footer =
       list.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
-          <Box flexDirection="row" justifyContent="space-between" flexWrap="wrap">
-            <Text dimColor size="caption">Files: ~/{MD_DIR}/</Text>
-            <Button key="tools" plain dimColor={!isToolsOpen} onPress={() => $.state.set(toolsRef, !isToolsOpen)}>
-              {isToolsOpen ? '✕ Close' : '⋯ Export, backup, sync'}
-            </Button>
-          </Box>
-          {tools}
+          <Text dimColor size="caption">Files: ~/{MD_DIR}/</Text>
           {isFocused ? (
-            <Text dimColor size="caption">Keys: n new · a ask · s summarize · u undo · r reset filters · g guide · Esc back to chat</Text>
+            <Text dimColor size="caption">
+              Keys: n new · {isHome ? '' : 'b back · '}u undo · r clear filters · Esc back to chat
+            </Text>
           ) : null}
         </Box>
       ) : null
 
     return (
       <Box flexDirection="column">
-        {header}
-        {list.length > 0 ? toolbar : null}
+        {list.length > 0 ? searchRow : null}
+        {list.length > 0 ? chips : null}
+        {activeFilters}
         {busyBar}
         {undoBar}
+        {confirmBar}
         {askCard}
         {namingCard}
         {composerCard}
         {guide}
+        {chatHeading}
+        {chatList}
         {emptyState}
-        {sections.map(s => (
-          <Box key={`section-${s.key}`} flexDirection="column" marginTop={1}>
-            <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
-              <Text size="caption" weight="semibold" dimColor>
-                {view.groupBy === 'day' ? s.name.toUpperCase() : s.name} · {s.items.length}
-              </Text>
-              {s.chat ? (
-                <Button key={`rename-chat-${s.chat}`} plain dimColor onPress={() => $.state.set(namingRef, { kind: 'chat', target: s.chat ?? '' })}>
-                  ✎
-                </Button>
-              ) : null}
-              {s.chat && s.chat !== here && s.items[0] ? (
-                <Button key={`open-chat-${s.chat}`} plain dimColor onPress={press => openNote($, s.items[0] as Note, press.surface)}>
-                  ↗ Open chat
-                </Button>
-              ) : null}
-            </Box>
-            {s.items.map(card)}
-          </Box>
-        ))}
+        {notesList}
         {footer}
       </Box>
     )

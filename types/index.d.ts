@@ -55,7 +55,7 @@ export type View = {
   notebook: string
   /** Kept for views saved by 1.0: 'chat', 'pinned' and 'remembered' now live in `chat` and `status`. */
   scope: 'all' | 'chat' | 'pinned' | 'remembered'
-  /** '' for every chat, 'here' for this chat, '__files__' for notes made in the files, or a session id. */
+  /** '' for the list of chats, '__all__' for every note, 'here' for this chat, '__files__' for notes made in the files, or a session id. */
   chat: string
   /** '' for any; a label's id; '__none__', '__pinned__' or '__remembered__'. */
   status: string
@@ -66,6 +66,8 @@ export type View = {
   /** A project folder's name, or '' for all. */
   project: string
   color: NoteColor | ''
+  /** How the list of chats is ordered. */
+  sort?: 'recent' | 'count' | 'name'
 }
 
 /** The editor card at the top of the pane: a new note being written, or one being edited. */

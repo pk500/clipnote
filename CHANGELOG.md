@@ -2,6 +2,13 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.3.0 — 2026-12-11
+
+- **Chats first**: the pane opens on a list of the chats that have notes; click one for its notes, **← All chats** to go back, **📚 All notes** for everything
+- **One top bar**: search and **＋** on one line, then four chips: Label (with colors, pinned, remembered), Notebook, order or group, and **⋯ More**
+- Summarize, Ask, the guide and the file tools moved into **⋯ More**; Delete asks first in a bar of its own
+- Searching from the list of chats looks in every chat and groups what it finds by chat
+
 ## 1.2.0 — 2026-12-11
 
 - Right-click text you saved before: **↗ Open the chat it was saved in** and **📎 Show in Clipnote**; on other text, **📎 Show this chat's notes**
