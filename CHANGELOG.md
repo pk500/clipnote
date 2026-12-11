@@ -2,6 +2,10 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.7.0 — 2026-12-11
+
+- The note count under the prompt (📝 5 notes) is now a button that opens the pane
+
 ## 1.6.1 — 2026-12-11
 
 - Pin, Edit, Copy and Open are icons at the top right of each card; the row below keeps Label, Notebook and More

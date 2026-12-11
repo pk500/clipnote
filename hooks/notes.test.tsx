@@ -117,6 +117,14 @@ const keys = async (ui: Mounted) => (await ui.findAll({ type: 'Button' })).map(b
 const idOf = async (ui: Mounted, prefix: string) =>
   (await keys(ui)).find(k => k.startsWith(prefix))?.slice(prefix.length) ?? ''
 const run = (args: Record<string, unknown>) => args as never
+// The footer button under the prompt: its label, or '' when it is not drawn.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const footer = async ($: any) => {
+  const ui = await $.ui.mount({ plugin: 'clipnote', component: 'SessionMode', surface: 'desktop', props: { modes: [] } })
+  const button = (await ui.findAll({ key: 'open-notes' }))[0]
+  await ui.unmount()
+  return String(button?.props.label ?? '')
+}
 const TRANSCRIPT = '/Users/demo/.claude/projects/-Users-demo-projects-shop/sess-1.jsonl'
 // What grep finds in each transcript: the names the app gave the chat.
 let transcripts: Record<string, string> = {}
@@ -146,7 +154,8 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
   expect(await keys(menu)).toEqual(['add-note', 'add-note-comment', 'show-chat-notes'])
   await menu.press({ key: 'add-note' })
   await menu.unmount()
-  expect(status).toBe('📝 1 note')
+  expect(await footer($)).toBe('📝 1 note')
+  expect(status).toBeUndefined()
 
   for (const surface of ['terminal', 'desktop'] as const) {
     const pane = await openPane($, surface)
@@ -324,7 +333,7 @@ test('Remember in every chat: tells this chat and adds the note to new chats\' p
   const pane = await openPane($)
   await pane.select({ key: 'actions-r', value: 'remember' })
   expect(appended.at(-1)).toContain('Always answer in Hinglish')
-  expect(status).toBe('📝 1 note · 🧠 1')
+  expect(await footer($)).toBe('📝 1 note · 🧠 1')
   await pane.unmount()
 
   const composed = await $.prompt.compose(run({ model: 'm', promptModel: 'm', surfaces: [], tools: [], outputStyle: null, traits: [] })) as unknown as { sections: { id: string; text: string }[] }

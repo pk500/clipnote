@@ -467,9 +467,16 @@ async function changeNotes($: EngineInterface, change: (list: Note[]) => Note[])
   return commit($, change)
 }
 
-function showStatus($: EngineInterface, list: Note[]) {
+/** "📝 5 notes · 🧠 1": what the footer button under the prompt reads. */
+const countLine = (list: Note[]) => {
   const kept = list.filter(n => n.remember).length
-  $.ui.status(list.length === 0 ? undefined : `📝 ${list.length} note${list.length === 1 ? '' : 's'}${kept ? ` · 🧠 ${kept}` : ''}`)
+  return `📝 ${list.length} note${list.length === 1 ? '' : 's'}${kept ? ` · 🧠 ${kept}` : ''}`
+}
+
+// The count now lives in a button in the prompt footer (SessionMode), which opens the pane;
+// the plain status line from earlier versions is cleared.
+function showStatus($: EngineInterface, _list: Note[]) {
+  $.ui.status(undefined)
 }
 
 async function loadNotebooks($: EngineInterface) {
@@ -1632,6 +1639,23 @@ export const register: Register = on => {
   // ------------------------------------------------------------------------
   // The pane
   // ------------------------------------------------------------------------
+  // The prompt footer: a button with the count that opens the pane.
+  on('ui.render', { component: 'SessionMode' }, async ($, e, next) => {
+    const base = await next(e)
+    const list = await read($, notes)
+    if (list.length === 0) return base
+    const { Box, Button } = $.ui.resolve(e)
+    const label = countLine(list)
+    return (
+      <Box flexDirection="row" gap={1} alignItems="center">
+        <Button key="open-notes" label={label} plain dimColor onPress={() => $.ui.open({ id: PANE, title: TITLE, focus: true })}>
+          {label}
+        </Button>
+        {base}
+      </Box>
+    )
+  })
+
   // A double-click on a note's text opens it for editing in its card.
   on('ui.message', async ($, e) => {
     const data = e.data as { edit?: unknown } | null

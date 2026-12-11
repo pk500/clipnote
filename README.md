@@ -79,7 +79,7 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 - **Undo** appears after a delete, including Delete all.
 - **⋯ More** holds ✨ Summarize, 🔎 Ask, the guide, Open notes folder, Export, Back up, Restore, Sync and Delete (which asks first).
 - **Esc** takes you from the pane back to the chat.
-- The status line shows how many notes you have (`📝 12 notes · 🧠 2`).
+- Under the prompt, **📝 12 notes · 🧠 2** shows how many notes you have; click it to open the pane.
 
 ## Claude's help
 
