@@ -1822,6 +1822,13 @@ export const register: Register = on => {
     // ---- a chat's own heading, with the way back ----
 
     const chatNotes = chatOf ? list.filter(n => n.sessionId === chatOf) : []
+    // How many notes, which chat and project: drawn on the first section's line.
+    const chatFacts = [
+      `${scoped.length} note${scoped.length === 1 ? '' : 's'}`,
+      chatOf === here ? 'this chat' : undefined,
+      chatOf && chatNotes[0] ? folderName(chatNotes[0].cwd) : undefined,
+      view.chat === ALL ? `${chatIds.length} chat${chatIds.length === 1 ? '' : 's'}` : undefined,
+    ].filter(Boolean).join(' · ')
     const chatHeading = isHome ? null : (
       <Box flexDirection="column" marginTop={1}>
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
@@ -1842,14 +1849,7 @@ export const register: Register = on => {
             {view.chat === ALL ? 'All notes' : view.chat === FROM_FILES ? 'Written in the files' : chatName(chatOf)}
           </Text>
         </Box>
-        <Text dimColor size="caption">
-          {[
-            `${scoped.length} note${scoped.length === 1 ? '' : 's'}`,
-            chatOf === here ? 'this chat' : undefined,
-            chatOf && chatNotes[0] ? folderName(chatNotes[0].cwd) : undefined,
-            view.chat === ALL ? `${chatIds.length} chat${chatIds.length === 1 ? '' : 's'}` : undefined,
-          ].filter(Boolean).join(' · ')}
-        </Text>
+        {shown.length === 0 ? <Text dimColor size="caption">{chatFacts}</Text> : null}
       </Box>
     )
 
@@ -2483,9 +2483,10 @@ export const register: Register = on => {
       </Box>
     ) : null
 
-    const notesList = isHome && !hasFilters ? null : sections.map(sec => (
+    const notesList = isHome && !hasFilters ? null : sections.map((sec, at) => (
       <Box key={`section-${sec.key}`} flexDirection="column" marginTop={1}>
-        <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap">
+        <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
+        <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap" flexShrink={1}>
           {sec.chat || (isHome && sec.key === FROM_FILES) ? (
             <Button
               key={`section-open-${sec.key}`}
@@ -2510,6 +2511,8 @@ export const register: Register = on => {
               ↗ Open chat
             </Button>
           ) : null}
+        </Box>
+        {at === 0 && !isHome ? <Text dimColor size="caption" wrap="truncate-end">{chatFacts}</Text> : null}
         </Box>
         {sec.items.map(card)}
       </Box>
