@@ -2,7 +2,7 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
-## 1.6.0 — 2026-12-11
+## 1.6.1 — 2026-12-11
 
 - Pin, Edit, Copy and Open are icons at the top right of each card; the row below keeps Label, Notebook and More
 - A chat's note count, chat and project sit on the same line as its first section (TODAY · 3)
