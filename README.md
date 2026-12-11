@@ -2,6 +2,18 @@
 
 **Notes for Claude Code.** Select anything in a chat, right-click, and it's saved: text, code, links or a whole reply. Notes live in a pane beside the chat, sorted into notebooks you can search, tag, color and pin. Claude can summarize them, answer questions from them, and keep the ones you choose in mind in every new chat. Every notebook is also a plain Markdown file you can edit in Obsidian, VS Code or any editor, and the edits come back.
 
+## Features at a glance
+
+- **Save from any chat**: right-click selected text → Add to notes (with or without a comment), save a whole reply, `/note …`, or just ask Claude.
+- **Chats first**: the pane lists every chat that has notes, by its app name; click one to see its notes.
+- **Organize**: notebooks, labels (To do, In progress, Fix me, Idea, Question, Done, or your own), #tags, colors and pins.
+- **Search and filter** across every chat, or inside one.
+- **Edit in place**: double-click a note, or use the ✎ icon at a card's top right (📌 pin · ✎ edit · ⧉ copy · ↗ open its chat).
+- **Back to the source**: open the chat a note came from, from the pane or by right-clicking saved text.
+- **Claude helps**: titles, ✨ Summarize, 🔎 Ask your notes, and notes kept in mind in every chat.
+- **Plain files**: every notebook is a Markdown file in `~/Documents/Clipnote/`, synced both ways; export, backup and restore.
+- **One click away**: **📝 5 notes** under the prompt opens the pane.
+
 > A mod (hooks plugin) for Claude Code. The mods API is in early access, so behavior may change between Claude Code releases. Built and tested with Claude Code 2.1.335.
 
 ## Install
@@ -66,12 +78,12 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 - **Click a chat** to see its notes. **← All chats** goes back, **✎ Rename** names the chat, **↗ Open chat** jumps into it. **All notes** shows everything at once.
 - **One top bar**: **＋** to write a note, then search (⌕), and four chips: **Label**, **Notebook**, order or group, and **More**. On the list of chats, search and filters look in every chat and group what they find by chat; inside a chat they look in that chat.
 - **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **More → What Clipnote can do** shows the same guide.
-- **Labels** mark where a note stands: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done. **＋ New label…** makes your own; start it with an emoji for its icon (🚀 Shipped). Set a label from **🏷 Label…** on any card.
-- **Tags**: write `#tags` in a note, or add them from **⋯ More → Add tags** (and take them off there). Click a tag to see every note with it.
+- **Labels** mark where a note stands: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done. **＋ New label…** makes your own; start it with an emoji for its icon (🚀 Shipped). Set a label from the **Label** chip under any card.
+- **Tags**: write `#tags` in a note, or add them from a card's **More → Tags…** (and take them off there). Click a tag to see every note with it.
 - **Group** a chat's notes by day (Pinned, Today, Yesterday, This week, Earlier), label or notebook; **📚 All notes** can also group by chat.
-- **Cards** show their label, notebook, project, age and chat. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
+- **Cards** show their notebook, project, age and chat on the top line. Notes are drawn as Markdown, with code highlighted, and long notes fold behind **Show more**.
 - **Search** across titles, comments, text, labels, tags and project names.
-- **Filters**: label (also pinned, remembered, no label, and color), notebook and tag. **✕ Clear filters** (`r`) clears them.
+- **Filters**: label (also pinned, remembered, no label, and color), notebook and tag. **✕ Clear filters** clears them.
 - **Click a note's title or its top line** to open the chat it came from.
 - **On each card**, top right: **📌** pin or unpin · **✎** edit · **⧉** copy · **↗** open the chat it came from. Below: **Label**, **Notebook** (moves it) and **More**: Use in prompt, Remember in every chat, a title from Claude, Tags, Color and Delete.
 - **Double-click a note's text** to edit it right in its card (desktop app).
