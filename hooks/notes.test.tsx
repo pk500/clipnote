@@ -28,12 +28,13 @@ let status: string | undefined
 // Stands for the engine beneath the mod.
 const engine = (on: On, stored?: Record<string, unknown>) => {
   files = {}
+  transcripts = {}
   mock.store(on, stored)
   mock.clock(on, { now: Date.now() })
   mock.env(on, { HOME: '/Users/demo', CLAUDE_CODE_HOST_SESSION_ID: 'local_abc-123' })
   on('session.id', () => ({ value: 'sess-1' }))
   on('session.cwd', () => ({ value: '/Users/demo/projects/shop' }))
-  on('session.info', () => ({ value: { transcriptPath: '', platform: 'macos' } }))
+  on('session.info', () => ({ value: { transcriptPath: TRANSCRIPT, platform: 'macos' } }))
   on('fs.write', (_, e) => {
     files[e.path] = e.text
     return { value: undefined }
@@ -58,6 +59,15 @@ const engine = (on: On, stored?: Record<string, unknown>) => {
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 1, mtimeMs: 0, isLink: false })) }
   }) as never)
   on('process.run', (_, e) => {
+    if (e.argv[0] === 'find') {
+      const name = `/${e.argv[e.argv.length - 1] ?? ''}`
+      const found = Object.keys(transcripts).filter(path => path.endsWith(name))
+      return { value: { exitCode: 0, stdout: found.join('\n'), stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
+    if (e.argv[0] === 'grep') {
+      const kept = transcripts[e.argv[e.argv.length - 1] ?? '']
+      return { value: { exitCode: kept ? 0 : 1, stdout: kept ?? '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     ran.push(e.argv.join(' '))
     return { value: { exitCode: 0, stdout: '', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
   })
@@ -101,6 +111,9 @@ const keys = async (ui: Mounted) => (await ui.findAll({ type: 'Button' })).map(b
 const idOf = async (ui: Mounted, prefix: string) =>
   (await keys(ui)).find(k => k.startsWith(prefix))?.slice(prefix.length) ?? ''
 const run = (args: Record<string, unknown>) => args as never
+const TRANSCRIPT = '/Users/demo/.claude/projects/-Users-demo-projects-shop/sess-1.jsonl'
+// What grep finds in each transcript: the names the app gave the chat.
+let transcripts: Record<string, string> = {}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const start = async ($: any, surface: 'desktop' | 'terminal' = 'desktop') =>
@@ -133,9 +146,8 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
     const pane = await openPane($, surface)
     const text = await shownText(pane)
     expect(text).toContain('remember this')
-    expect(text).toContain('Inbox · shop · just now · this chat')
+    expect(text).toContain('Inbox · shop · just now')
     expect(text).toContain('TODAY · 1')
-    expect(text).toContain('Keys: n new')
     await pane.unmount()
   }
 
@@ -201,7 +213,7 @@ test('Add with comment opens the composer; #tags become filter chips', async ($,
   expect(text).toContain('Team rule #tooling')
   expect(text).toContain('> Use pnpm, not npm')
   const id = await idOf(pane, 'open-')
-  await pane.press({ key: `tag-${id}-tooling` })
+  await pane.press({ key: `taglinks-${id}`, link: { href: 'clipnote://tag/tooling' } })
   expect(await keys(pane)).toContain('clear-tag')
   await pane.unmount()
 })
@@ -420,7 +432,7 @@ test('notes from earlier versions still show, in Inbox', async ($, on) => {
   const pane = await openPane($)
   const text = await shownText(pane)
   expect(text).toContain('from yesterday')
-  expect(text).toContain('📝 Inbox')
+  expect(text).toContain('Inbox · 4d ago')
   await pane.unmount()
 })
 
@@ -503,14 +515,14 @@ test('each chat keeps its own notes: this chat first, other chats by name, group
   const pane = await openPane($, 'desktop', false)
   let home = await shownText(pane)
   expect(home).toContain('No notes from this chat yet')
-  expect(home).toContain('🗨 Payments rollout')
+  expect(home).toContain('Payments rollout')
   expect(home).toContain('from the payments chat')
-  expect(home).toContain('1 note · ')
+  expect(home).toContain('1 note  ·  pay')
 
   // A chat opens to its notes, and ← All chats goes back.
   await pane.press({ key: 'chat-open-sess-2' })
   expect(await keys(pane)).toContain('back-home')
-  expect(await shownText(pane)).toContain('🗨 Payments rollout')
+  expect(await shownText(pane)).toContain('Payments rollout')
   expect(await shownText(pane)).toContain('from the payments chat')
   await pane.press({ key: 'back-home' })
 
@@ -518,16 +530,17 @@ test('each chat keeps its own notes: this chat first, other chats by name, group
   await $.command.run(run({ command: 'note', args: 'here and now' }))
   expect(await shownText(pane)).toContain('here and now')
   expect(await shownText(pane)).not.toContain('from the payments chat')
-  expect(await shownText(pane)).toContain('📍 How do I ship the invoice fix?')
+  expect(await shownText(pane)).toContain('How do I ship the invoice fix?')
   await pane.press({ key: 'back-home' })
   home = await shownText(pane)
-  expect(home.indexOf('This chat · How do I ship the invoice fix?')).toBeGreaterThan(-1)
-  expect(home.indexOf('This chat · How do I ship')).toBeLessThan(home.indexOf('Payments rollout'))
+  expect(home).toContain('● This chat')
+  expect(home.indexOf('How do I ship the invoice fix?')).toBeGreaterThan(-1)
+  expect(home.indexOf('How do I ship')).toBeLessThan(home.indexOf('Payments rollout'))
   expect(home).not.toContain('No notes from this chat yet')
 
   // Searching from the list looks in every chat, grouped by chat.
   await pane.input({ key: 'search', text: 'payments', kind: 'change' })
-  expect(await shownText(pane)).toContain('🗨 Payments rollout · 1 ›')
+  expect(await shownText(pane)).toContain('Payments rollout · 1 ›')
   await pane.press({ key: 'section-open-sess-2' })
   expect(await keys(pane)).toContain('back-home')
   await pane.press({ key: 'back-home' })
@@ -536,13 +549,13 @@ test('each chat keeps its own notes: this chat first, other chats by name, group
   await pane.press({ key: 'chat-open-all' })
   await pane.select({ key: 'group-by', value: 'chat' })
   const grouped = await shownText(pane)
-  expect(grouped).toContain('📍 How do I ship the invoice fix? · 1 ›')
-  expect(grouped).toContain('🗨 Payments rollout · 1 ›')
+  expect(grouped).toContain('How do I ship the invoice fix? · 1 ›')
+  expect(grouped).toContain('Payments rollout · 1 ›')
   expect(await keys(pane)).toContain('open-chat-sess-2')
 
   await pane.press({ key: 'rename-chat-sess-2' })
   await pane.input({ key: 'chat-name', text: 'Stripe launch', kind: 'submit' })
-  expect(await shownText(pane)).toContain('🗨 Stripe launch · 1')
+  expect(await shownText(pane)).toContain('Stripe launch · 1')
   await pane.unmount()
 })
 
@@ -554,22 +567,22 @@ test('labels: built-in and new ones, from the card, /note +label and Claude; fil
   await $.tool.call(run({ tool: 'mcp__clipnote__add_note', text: 'write the runbook', label: 'To do', tags: ['#Ops', 'docs'] }))
 
   const pane = await openPane($)
-  const text = await shownText(pane)
-  expect(text).toContain('🐞 Fix me')
-  expect(text).toContain('☐ To do')
+  // Each card's label shows in its label menu.
+  const labelsShown = async () => (await pane.findAll({ type: 'Select' })).filter((x: any) => (x.key ?? '').startsWith('label-') && x.key !== 'label-filter').map((x: any) => x.props.value)
+  expect(await labelsShown()).toEqual(expect.arrayContaining(['fixme', 'todo']))
   const ids = (await keys(pane)).filter(k => k.startsWith('open-') && !k.startsWith('open-chat')).map(k => k.slice(5))
-  // Tags show as buttons that filter.
-  expect((await keys(pane)).some(k => k.endsWith('-ops') && k.startsWith('tag-'))).toBe(true)
+  // Tags show as links that filter.
+  expect(await shownText(pane)).toContain('[#ops](clipnote://tag/ops)')
   // The dark-mode note's id, from its section in the notebook file.
   const darkId = ids.find(id => (files[`${DIR}/Inbox.md`] ?? '').split(`<!-- note:${id} -->`)[1]?.split('<!-- /note -->')[0]?.includes('try dark mode')) as string
   expect(darkId).toBeDefined()
   await pane.select({ key: `label-${darkId}`, value: 'idea' })
-  expect(await shownText(pane)).toContain('💡 Idea')
+  expect(await labelsShown()).toContain('idea')
 
   // A label of their own, made from the card.
   await pane.select({ key: `label-${darkId}`, value: '__new_label__' })
   await pane.input({ key: 'label-name', text: '🚀 Shipped', kind: 'submit' })
-  expect(await shownText(pane)).toContain('🚀 Shipped')
+  expect(await labelsShown()).toContain('shipped')
 
   await pane.select({ key: 'label-filter', value: 'fixme' })
   expect(await shownText(pane)).toContain('login breaks on Safari')
@@ -584,7 +597,7 @@ test('labels: built-in and new ones, from the card, /note +label and Claude; fil
   // Tags from ⋯ More, and taking one off again.
   await pane.press({ key: `menu-${darkId}` })
   await pane.input({ key: `tags-${darkId}`, text: '#UI, design', kind: 'submit' })
-  expect(await keys(pane)).toContain(`tag-${darkId}-ui`)
+  expect(await shownText(pane)).toContain('[#ui](clipnote://tag/ui)')
   await pane.press({ key: `untag-${darkId}-ui` })
   expect(await keys(pane)).not.toContain(`untag-${darkId}-ui`)
   expect(await keys(pane)).toContain(`untag-${darkId}-design`)
@@ -618,10 +631,34 @@ test('right-click on text already saved: open the chat it was saved in, or show 
   expect(await shownText(pane)).toContain('Ship behind a feature flag')
 
   ran.length = 0
-  await pane.press({ key: 'title-open-pay' })
+  await pane.press({ key: 'title-open-pay', link: { href: 'clipnote://open' } })
   expect(ran.at(-1)).toBe('open claude://code/continue?session=local_pay-chat')
-  ran.length = 0
-  await pane.press({ key: 'meta-open-pay' })
-  expect(ran.at(-1)).toBe('open claude://code/continue?session=local_pay-chat')
+  await pane.unmount()
+})
+
+test('chats are named as the app names them, unless renamed here', async ($, on) => {
+  engine(on, {
+    notes: [
+      { id: 'a', text: 'here note', at: '2026-12-07T10:00:00.000Z', sessionId: 'sess-1', cwd: '/Users/demo/projects/shop' },
+      { id: 'b', text: 'pay note', at: '2026-12-07T09:00:00.000Z', sessionId: 'sess-2', cwd: '/Users/demo/projects/pay' },
+      { id: 'c', text: 'mine note', at: '2026-12-07T08:00:00.000Z', sessionId: 'sess-3', cwd: '/Users/demo/projects/pay' },
+    ],
+    chats: {
+      'sess-1': { title: 'Yes, trash it', at: '2026-12-07T09:00:00.000Z', source: 'prompt' },
+      'sess-3': { title: 'My own name', at: '2026-12-07T09:00:00.000Z', source: 'user' },
+    },
+  })
+  transcripts[TRANSCRIPT] = '"customTitle":"Old name"\n"customTitle":"Notes creation from chat"\n'
+  transcripts['/Users/demo/.claude/projects/-Users-demo-elsewhere/sess-2.jsonl'] = '"customTitle":"Payments rollout"\n'
+  transcripts['/Users/demo/.claude/projects/-Users-demo-projects-pay/sess-3.jsonl'] = '"customTitle":"App name"\n'
+  await start($)
+  await $.command.run(run({ command: 'notes', args: '' }))
+  const pane = await openPane($, 'desktop', false)
+  const home = await shownText(pane)
+  expect(home).toContain('Notes creation from chat')
+  expect(home).not.toContain('Yes, trash it')
+  expect(home).toContain('Payments rollout')
+  expect(home).toContain('My own name')
+  expect(home).not.toContain('App name')
   await pane.unmount()
 })

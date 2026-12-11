@@ -4,10 +4,6 @@
 
 > A mod (hooks plugin) for Claude Code. The mods API is in early access, so behavior may change between Claude Code releases. Built and tested with Claude Code 2.1.335.
 
-![Right-click a selection to save it; the Clipnote pane sits beside the chat](docs/screenshot.png)
-
-<sub>Mock-up of the Clipnote pane with sample notes.</sub>
-
 ## Install
 
 At the prompt of a Claude Code session:
@@ -66,9 +62,10 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 ## The Clipnote pane
 
 - **Chats first.** The pane opens on a list of every chat that has notes: this chat on top, then the rest, newest first (or by most notes, or A to Z). Each row shows the chat's name, how many notes and how recent, its latest note, and its labels at a glance.
-- **Click a chat** to see its notes. **← All chats** (`b`) goes back, **✎ Rename** names the chat, **↗ Open chat** jumps into it. **📚 All notes** shows everything at once. A chat is named after its first prompt.
-- **One top bar**: search, **＋** to write a note, and four chips: **🏷 Label**, **📒 Notebook**, **↕ order / 🗓 group**, and **⋯ More**. On the list of chats, search and filters look in every chat and group what they find by chat; inside a chat they look in that chat.
-- **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **⋯ More → ❔ What Clipnote can do** shows the same guide.
+- **Chats keep the name the app gives them** in its sidebar (read from the chat's transcript), or a name you give with **✎ Rename**; before either, a chat is named after its first prompt.
+- **Click a chat** to see its notes. **← All chats** goes back, **✎ Rename** names the chat, **↗ Open chat** jumps into it. **All notes** shows everything at once.
+- **One top bar**: **＋** to write a note, then search (⌕), and four chips: **Label**, **Notebook**, order or group, and **More**. On the list of chats, search and filters look in every chat and group what they find by chat; inside a chat they look in that chat.
+- **Welcome screen** while you have no notes: every feature at a glance, **↺ Restore** when a backup is found, **🧪 Add example notes** to try things out, and **📂 Open notes folder**. With notes, **More → What Clipnote can do** shows the same guide.
 - **Labels** mark where a note stands: ☐ To do · 🔄 In progress · 🐞 Fix me · 💡 Idea · ❓ Question · ✅ Done. **＋ New label…** makes your own; start it with an emoji for its icon (🚀 Shipped). Set a label from **🏷 Label…** on any card.
 - **Tags**: write `#tags` in a note, or add them from **⋯ More → Add tags** (and take them off there). Click a tag to see every note with it.
 - **Group** a chat's notes by day (Pinned, Today, Yesterday, This week, Earlier), label or notebook; **📚 All notes** can also group by chat.
@@ -80,7 +77,7 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 - **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
 - **Undo** appears after a delete, including Delete all.
 - **⋯ More** holds ✨ Summarize, 🔎 Ask, the guide, Open notes folder, Export, Back up, Restore, Sync and Delete (which asks first).
-- **Keys**, while the pane has focus: `n` new note · `b` back to the chats · `u` undo · `r` clear filters · `Esc` back to the chat.
+- **Esc** takes you from the pane back to the chat.
 - The status line shows how many notes you have (`📝 12 notes · 🧠 2`).
 
 ## Claude's help

@@ -37,6 +37,8 @@ const DEFAULT_NOTEBOOKS = ['Inbox', 'Work', 'Ideas', 'Learning']
 const INBOX = 'Inbox'
 const NEW_NOTEBOOK = '__new__'
 const ALL = '__all__'
+const OPEN_LINK = 'clipnote://open'
+const TAG_LINK = 'clipnote://tag/'
 const DESKTOP_SESSION = /^local_[A-Za-z0-9-]{1,64}$/
 const LONG_CHARS = 500
 const LONG_LINES = 8
@@ -487,7 +489,9 @@ const asChats = (v: unknown): Record<string, Chat> => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return out
   for (const [id, c] of Object.entries(v as Record<string, unknown>)) {
     const chat = c as Partial<Chat> | null
-    if (chat && typeof chat.title === 'string') out[id] = { title: chat.title, at: typeof chat.at === 'string' ? chat.at : '' }
+    if (!chat || typeof chat.title !== 'string') continue
+    out[id] = { title: chat.title, at: typeof chat.at === 'string' ? chat.at : '' }
+    if (chat.source === 'app' || chat.source === 'user' || chat.source === 'prompt') out[id] = { ...out[id], source: chat.source }
   }
   return out
 }
@@ -582,9 +586,61 @@ async function nameChat($: EngineInterface, sessionId: string, title: string, is
   if (name === '' || sessionId === '') return
   const chats = asChats(await $.store.get(STORE_CHATS))
   if (isOnlyIfNew && chats[sessionId]) return
-  chats[sessionId] = { at: chats[sessionId]?.at ?? new Date().toISOString(), title: name }
+  chats[sessionId] = { at: chats[sessionId]?.at ?? new Date().toISOString(), title: name, source: isOnlyIfNew ? 'prompt' : 'user' }
   await $.store.set(STORE_CHATS, chats)
   await loadChats($)
+}
+
+/** The last name the app gave a chat, from its transcript; '' when it has none. */
+async function appTitleOf($: EngineInterface, path: string) {
+  const { exitCode, stdout } = await $.process.run(['grep', '-o', '"customTitle":"[^"]*"', path], { timeoutMs: 5_000 })
+  if (exitCode !== 0) return ''
+  const last = (stdout ?? '').trim().split('\n').pop() ?? ''
+  try {
+    const title = (JSON.parse(`{${last}}`) as { customTitle?: unknown }).customTitle
+    return typeof title === 'string' ? title.replace(/\s+/g, ' ').trim().slice(0, 80) : ''
+  } catch {
+    return ''
+  }
+}
+
+let lastTitleSync = 0
+
+/** A chat's transcript, found by its id in any project's folder. */
+async function transcriptOf($: EngineInterface, projects: string, id: string) {
+  if (!/^[\w-]+$/.test(id)) return ''
+  const { exitCode, stdout } = await $.process.run(['find', projects, '-maxdepth', '2', '-name', `${id}.jsonl`], { timeoutMs: 5_000 })
+  return exitCode === 0 ? ((stdout ?? '').trim().split('\n')[0] ?? '') : ''
+}
+
+/** Name each chat that has notes as the app names it in its sidebar, unless the person named it here. */
+async function syncChatTitles($: EngineInterface) {
+  if (Date.now() - lastTitleSync < 60_000) return
+  lastTitleSync = Date.now()
+  try {
+    const list = asNotes(await $.store.get(STORE_NOTES))
+    const info = await $.session.info()
+    const here = await $.session.id()
+    const cut = info.transcriptPath.lastIndexOf('/projects/')
+    const projects = cut >= 0 ? info.transcriptPath.slice(0, cut + '/projects'.length) : ''
+    const chats = asChats(await $.store.get(STORE_CHATS))
+    let isChanged = false
+    for (const id of new Set(list.map(n => n.sessionId ?? '').filter(Boolean))) {
+      if (chats[id]?.source === 'user') continue
+      const path = id === here ? info.transcriptPath : projects ? await transcriptOf($, projects, id) : ''
+      if (!path) continue
+      const title = await appTitleOf($, path)
+      if (title === '' || title === chats[id]?.title) continue
+      chats[id] = { at: chats[id]?.at ?? new Date().toISOString(), title, source: 'app' }
+      isChanged = true
+    }
+    if (isChanged) {
+      await $.store.set(STORE_CHATS, chats)
+      await loadChats($)
+    }
+  } catch {
+    // names are a nicety
+  }
 }
 
 async function addNotebook($: EngineInterface, raw: string) {
@@ -1272,6 +1328,7 @@ async function openNote($: EngineInterface, note: Note, surface: RenderSurface) 
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
+    lastTitleSync = 0
     await $.command.register({
       name: 'note',
       description: 'Add a note: /note [@Notebook] [+todo] [!] text — #tags work; no text saves your selection',
@@ -1421,6 +1478,8 @@ export const register: Register = on => {
   // ---- commands ----
 
   on('command.run', { command: 'notes' }, async $ => {
+    lastTitleSync = 0
+    await syncChatTitles($)
     await pullFileEdits($)
     await writeMarkdown($, await syncFromStore($))
     await $.ui.open({ id: PANE, title: TITLE })
@@ -1591,6 +1650,7 @@ export const register: Register = on => {
     const { value: confirmClear = false } = await $.state.get(confirmRef)
     const { value: ask = null } = await $.state.get(askRef)
     const { value: isGuideOpen = false } = await $.state.get(guideRef)
+    void syncChatTitles($)
     const isEmpty = list.length === 0
     const showGuide = isEmpty || isGuideOpen
     const found = isEmpty ? await backupInfo($) : undefined
@@ -1620,29 +1680,29 @@ export const register: Register = on => {
 
     const searchRow = (
       <Box flexDirection="row" gap={1} alignItems="center">
+        <Button key="new-note" variant="primary" onPress={() => composeNew($, { kind: 'manual' })}>＋</Button>
         <Box flexGrow={1} flexDirection="column">
           <Input
             key="search"
-            placeholder={isHome ? '🔍 Search all notes, #tags, projects…' : view.chat === ALL ? '🔍 Search every note…' : '🔍 Search this chat’s notes…'}
+            placeholder={isHome ? 'Search all notes, #tags, projects' : view.chat === ALL ? 'Search every note' : 'Search this chat’s notes'}
             value={view.query}
-            submitLabel="search"
+            submitLabel="⌕"
             onInput={query => void setView({ query })}
             onSubmit={query => void setView({ query })}
           />
         </Box>
-        <Button key="new-note" variant="primary" hotkey="n" onPress={() => composeNew($, { kind: 'manual' })}>＋</Button>
       </Box>
     )
 
     const labelValue = view.status || (view.color ? `color:${view.color}` : ALL)
-    const deleteLabel = isHome && !hasFilters ? `🗑 Delete all ${list.length} notes…` : `🗑 Delete these ${shown.length} notes…`
+    const deleteLabel = isHome && !hasFilters ? `✕ Delete all ${list.length} notes…` : `✕ Delete these ${shown.length} notes…`
     const chips = (
       <Box flexDirection="row" gap={1} flexWrap="wrap" marginTop={1}>
         <Select
           key="label-filter"
           value={labelValue}
           options={[
-            { value: ALL, label: '🏷 Label' },
+            { value: ALL, label: 'Label' },
             ...labels.map(l => ({ value: l.id, label: `${labelText(l)} (${countWhere(n => n.status === l.id)})` })),
             { value: NO_LABEL, label: `— No label (${countWhere(n => !n.status)})` },
             { value: ONLY_PINNED, label: `📌 Pinned (${countWhere(n => !!n.pinned)})` },
@@ -1663,8 +1723,8 @@ export const register: Register = on => {
           key="notebook-filter"
           value={view.notebook || ALL}
           options={[
-            { value: ALL, label: '📒 Notebook' },
-            ...allBooks.map(b => ({ value: b, label: `📒 ${b} (${countWhere(n => notebookOf(n) === b)})` })),
+            { value: ALL, label: 'Notebook' },
+            ...allBooks.map(b => ({ value: b, label: `${b} (${countWhere(n => notebookOf(n) === b)})` })),
             { value: NEW_NOTEBOOK, label: '＋ New notebook…' },
           ]}
           onSelect={value => {
@@ -1680,9 +1740,9 @@ export const register: Register = on => {
             key="sort-chats"
             value={view.sort ?? 'recent'}
             options={[
-              { value: 'recent', label: '↕ Latest first' },
-              { value: 'count', label: '↕ Most notes' },
-              { value: 'name', label: '↕ A to Z' },
+              { value: 'recent', label: 'Latest first' },
+              { value: 'count', label: 'Most notes' },
+              { value: 'name', label: 'A to Z' },
             ]}
             onSelect={value => void setView({ sort: value === 'count' || value === 'name' ? value : 'recent' })}
           />
@@ -1691,9 +1751,9 @@ export const register: Register = on => {
             key="group-by"
             value={isHome ? 'chat' : view.groupBy === 'chat' && view.chat !== ALL ? 'day' : view.groupBy}
             options={[
-              ...(isHome ? [] : [{ value: 'day', label: '🗓 By day' }]),
-              ...(isHome || view.chat === ALL ? [{ value: 'chat', label: '🗨 By chat' }] : []),
-              ...(isHome ? [] : [{ value: 'label', label: '🏷 By label' }, { value: 'notebook', label: '📒 By notebook' }]),
+              ...(isHome ? [] : [{ value: 'day', label: 'By day' }]),
+              ...(isHome || view.chat === ALL ? [{ value: 'chat', label: 'By chat' }] : []),
+              ...(isHome ? [] : [{ value: 'label', label: 'By label' }, { value: 'notebook', label: 'By notebook' }]),
             ]}
             onSelect={value => void setView({ groupBy: value as View['groupBy'] })}
           />
@@ -1702,13 +1762,13 @@ export const register: Register = on => {
           key="more-menu"
           value="more"
           options={[
-            { value: 'more', label: '⋯ More' },
+            { value: 'more', label: 'More' },
             { value: 'summarize', label: `✨ Summarize ${shown.length} note${shown.length === 1 ? '' : 's'}` },
-            { value: 'ask', label: '🔎 Ask your notes' },
-            { value: 'guide', label: isGuideOpen ? '❔ Hide the guide' : '❔ What Clipnote can do' },
-            { value: 'folder', label: '📂 Open notes folder' },
+            { value: 'ask', label: '⌕ Ask your notes' },
+            { value: 'guide', label: isGuideOpen ? '? Hide the guide' : '? What Clipnote can do' },
+            { value: 'folder', label: '↗ Open notes folder' },
             { value: 'export', label: '⤓ Export for Obsidian / Notion' },
-            { value: 'backup', label: '💾 Back up now' },
+            { value: 'backup', label: '⤓ Back up now' },
             { value: 'restore', label: '↺ Restore latest backup' },
             { value: 'sync', label: '⇅ Sync Markdown files now' },
             { value: 'delete', label: deleteLabel },
@@ -1742,8 +1802,8 @@ export const register: Register = on => {
       <Box flexDirection="row" gap={1} alignItems="center" flexWrap="wrap" marginTop={1}>
         <Text dimColor size="caption">{shown.length} match{shown.length === 1 ? '' : 'es'}</Text>
         {view.tag ? <Button key="clear-tag" onPress={() => setView({ tag: '' })}>#{view.tag} ✕</Button> : null}
-        {view.project ? <Button key="clear-project" onPress={() => setView({ project: '' })}>📁 {view.project} ✕</Button> : null}
-        <Button key="clear-filters" plain dimColor hotkey="r" onPress={clearFilters}>✕ Clear filters</Button>
+        {view.project ? <Button key="clear-project" onPress={() => setView({ project: '' })}>{view.project} ✕</Button> : null}
+        <Button key="clear-filters" plain dimColor onPress={clearFilters}>✕ Clear filters</Button>
       </Box>
     ) : null
 
@@ -1753,7 +1813,7 @@ export const register: Register = on => {
     const chatHeading = isHome ? null : (
       <Box flexDirection="column" marginTop={1}>
         <Box flexDirection="row" justifyContent="space-between" alignItems="center" flexWrap="wrap">
-          <Button key="back-home" plain hotkey="b" onPress={() => setView({ chat: '', groupBy: 'day' })}>
+          <Button key="back-home" plain onPress={() => setView({ chat: '', groupBy: 'day' })}>
             ← All chats
           </Button>
           {chatOf ? (
@@ -1765,9 +1825,11 @@ export const register: Register = on => {
             </Box>
           ) : null}
         </Box>
-        <Text size="heading" weight="semibold" wrap="truncate-end">
-          {view.chat === ALL ? '📚 All notes' : view.chat === FROM_FILES ? '📄 Written in the files' : `${chatOf === here ? '📍' : '🗨'} ${chatName(chatOf)}`}
-        </Text>
+        <Box marginTop={1}>
+          <Text size="heading" weight="semibold" wrap="truncate-end">
+            {view.chat === ALL ? 'All notes' : view.chat === FROM_FILES ? 'Written in the files' : chatName(chatOf)}
+          </Text>
+        </Box>
         <Text dimColor size="caption">
           {[
             `${scoped.length} note${scoped.length === 1 ? '' : 's'}`,
@@ -1823,7 +1885,7 @@ export const register: Register = on => {
       <Box marginTop={1} paddingX={1} borderStyle="round" borderDimColor flexDirection="row" justifyContent="space-between" alignItems="center">
         <Text>🗑 {undo.label}</Text>
         <Box flexDirection="row" gap={1}>
-          <Button key="undo" variant="primary" hotkey="u" onPress={() => undoLast($)}>Undo</Button>
+          <Button key="undo" variant="primary" onPress={() => undoLast($)}>Undo</Button>
           <Button key="undo-dismiss" plain dimColor onPress={() => $.state.set(undoRef, null)}>✕</Button>
         </Box>
       </Box>
@@ -1959,13 +2021,12 @@ export const register: Register = on => {
       const open = expanded.includes(id)
       const isMenu = menuFor === id
       const meta = [
-        `${KIND_ICON[note.kind ?? 'text']} ${notebookOf(note)}`,
+        notebookOf(note),
         folderName(note.cwd),
         ago(note.at, now),
-        note.sessionId === here ? 'this chat' : note.sessionId && groupBy !== 'chat' && view.chat === ALL ? `🗨 ${clipLine(chatName(note.sessionId), 28)}` : undefined,
+        note.sessionId && groupBy !== 'chat' && view.chat === ALL ? clipLine(chatName(note.sessionId), 28) : undefined,
         note.updatedAt ? 'edited' : undefined,
       ].filter(Boolean).join(' · ')
-      const label = labelOf(note)
       const ownTags = note.tags ?? []
       const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : '', note.pinned ? '📌' : ''].join('')
       const border = note.color ? COLOR_THEME[note.color] : note.pinned ? 'warning' : undefined
@@ -1981,22 +2042,18 @@ export const register: Register = on => {
           borderColor={border}
           hover={{ borderColor: 'claude' }}
         >
-          <Box flexDirection="row" justifyContent="space-between">
-            <Button key={`meta-open-${id}`} plain dimColor onPress={press => openNote($, note, press.surface)}>
+          <Box flexDirection="row" justifyContent="space-between" gap={1} marginTop={1}>
+            <Box flexShrink={1}>
               <Text size="caption" dimColor wrap="truncate-end">{meta}</Text>
-            </Button>
-            {label || badges ? (
-              <Text size="caption">
-                {label ? <Text weight="semibold">{labelText(label)}</Text> : null}
-                {label && badges ? ' ' : ''}
-                {badges}
-              </Text>
-            ) : null}
+            </Box>
+            {badges ? <Text size="caption">{badges}</Text> : null}
           </Box>
           {note.title ? (
-            <Button key={`title-open-${id}`} plain onPress={press => openNote($, note, press.surface)}>
-              <Text weight="semibold">{note.title}</Text>
-            </Button>
+            <Markdown
+              key={`title-open-${id}`}
+              text={`**[${note.title.replace(/[\[\]]/g, '')}](${OPEN_LINK})**`}
+              onLinkPress={(_, press) => openNote($, note, press.surface)}
+            />
           ) : null}
           {note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
           <Markdown key={`body-${id}`} text={long && !open ? clip(body) : body} dimColor={!!note.comment} />
@@ -2011,13 +2068,13 @@ export const register: Register = on => {
             </Button>
           ) : null}
           {tags.length > 0 ? (
-            <Box flexDirection="row" gap={1} flexWrap="wrap">
-              {tags.map(t => (
-                <Button key={`tag-${id}-${t}`} plain onPress={() => setView({ tag: t })}>#{t}</Button>
-              ))}
-            </Box>
+            <Markdown
+              key={`taglinks-${id}`}
+              text={tags.map(t => `[#${t}](${TAG_LINK}${encodeURIComponent(t)})`).join('  ')}
+              onLinkPress={link => setView({ tag: decodeURIComponent(link.href.slice(TAG_LINK.length)) })}
+            />
           ) : null}
-          <Box flexDirection="row" gap={1} marginTop={1}>
+          <Box flexDirection="row" gap={1} marginTop={1} marginBottom={1} flexWrap="wrap">
             <Select
               key={`label-${id}`}
               value={note.status || NO_LABEL}
@@ -2159,14 +2216,14 @@ export const register: Register = on => {
       const byKey = new Map<string, Section>()
       const sectionOf = (n: Note): Omit<Section, 'items'> => {
         if (groupBy === 'chat') {
-          if (!n.sessionId) return { key: FROM_FILES, name: '📄 Written in the files' }
-          return { key: n.sessionId, name: `${n.sessionId === here ? '📍' : '🗨'} ${chatName(n.sessionId)}`, chat: n.sessionId }
+          if (!n.sessionId) return { key: FROM_FILES, name: 'Written in the files' }
+          return { key: n.sessionId, name: chatName(n.sessionId), chat: n.sessionId }
         }
         if (groupBy === 'label') {
           const l = labelOf(n)
           return l ? { key: l.id, name: labelText(l) } : { key: NO_LABEL, name: 'No label' }
         }
-        return { key: notebookOf(n), name: `📒 ${notebookOf(n)}` }
+        return { key: notebookOf(n), name: notebookOf(n) }
       }
       for (const n of shown) {
         const head = sectionOf(n)
@@ -2267,7 +2324,7 @@ export const register: Register = on => {
         ])}
         {feature('f-keys', '⌨️ Commands and keys', [
           '`/notes` open · `/note` add · `/notes-ask` ask · `/notes-export` · `/notes-backup` · `/notes-restore`',
-          'In this pane: **n** new · **b** back to chats · **u** undo · **r** clear filters · **Esc** back to chat',
+          '**Esc** goes back to the chat',
         ])}
       </Box>
     ) : null
@@ -2279,11 +2336,11 @@ export const register: Register = on => {
       ...chatIds.map(id => ({
         id,
         name: chatName(id),
-        icon: id === here ? '📍' : '🗨',
+        icon: '',
         items: ordered(list).filter(n => n.sessionId === id),
       })),
       ...(list.some(n => !n.sessionId)
-        ? [{ id: FROM_FILES, name: 'Written in the files', icon: '📄', items: ordered(list).filter(n => !n.sessionId) }]
+        ? [{ id: FROM_FILES, name: 'Written in the files', icon: '', items: ordered(list).filter(n => !n.sessionId) }]
         : []),
     ]
     const latestOf = (r: ChatRow) => Math.max(...r.items.map(n => Date.parse(n.updatedAt ?? n.at) || 0))
@@ -2306,36 +2363,42 @@ export const register: Register = on => {
         .map(x => `${x.l.icon} ${x.n}`)
       const pinned = r.items.filter(n => n.pinned).length
       const facts = [
+        r.id === here ? '● This chat' : undefined,
         latest ? folderName(latest.cwd) : undefined,
         ...tally,
         pinned > 0 ? `📌 ${pinned}` : undefined,
-      ].filter(Boolean).join(' · ')
+      ].filter(Boolean).join('  ·  ')
       return (
         <Box
           key={`chat-row-${r.id}`}
           flexDirection="column"
           marginTop={1}
           paddingX={1}
+          paddingY={1}
           borderStyle="round"
           {...(r.id === here ? { borderColor: 'claude' as const } : { borderDimColor: true })}
           hover={{ borderColor: 'claude' }}
         >
           <Box flexDirection="row" justifyContent="space-between" alignItems="center" gap={1}>
-            <Box flexShrink={1}>
+            <Box flexShrink={1} flexGrow={1}>
               <Button key={`chat-open-${r.id}`} plain onPress={open}>
-                <Text weight="semibold" wrap="truncate-end">{r.icon} {r.id === here ? `This chat · ${r.name}` : r.name}</Text>
+                <Text weight="semibold" wrap="truncate-end">{r.name}</Text>
               </Button>
             </Box>
             <Text size="caption" dimColor>
-              {r.items.length} note{r.items.length === 1 ? '' : 's'} · {latest ? ago(latest.updatedAt ?? latest.at, now) : ''}
+              {latest ? ago(latest.updatedAt ?? latest.at, now) : ''}
             </Text>
           </Box>
           {preview ? (
             <Button key={`chat-peek-${r.id}`} plain dimColor onPress={open}>
-              <Text size="caption" dimColor wrap="truncate-end">{clipLine(preview, 90)}</Text>
+              <Text dimColor wrap="truncate-end">{clipLine(preview, 90)}</Text>
             </Button>
           ) : null}
-          {facts ? <Text size="caption" dimColor wrap="truncate-end">{facts}</Text> : null}
+          <Button key={`chat-facts-${r.id}`} plain dimColor onPress={open}>
+            <Text size="caption" dimColor wrap="truncate-end">
+              {`${r.items.length} note${r.items.length === 1 ? '' : 's'}${facts ? `  ·  ${facts}` : ''}`}
+            </Text>
+          </Button>
         </Box>
       )
     }
@@ -2348,13 +2411,11 @@ export const register: Register = on => {
               CHATS · {rows.length}
             </Text>
             <Button key="chat-open-all" plain dimColor onPress={() => setView({ chat: ALL, groupBy: 'day' })}>
-              📚 All {list.length} notes →
+              All {list.length} notes →
             </Button>
           </Box>
           {list.some(n => n.sessionId === here) ? null : (
-            <Box marginTop={1} paddingX={1} borderStyle="round" borderDimColor flexDirection="column">
-              <Text size="caption" dimColor>📍 No notes from this chat yet. Select text in a reply → right-click → 📝 Add to notes.</Text>
-            </Box>
+            <Text size="caption" dimColor>No notes from this chat yet. Select text in a reply, right-click, Add to notes.</Text>
           )}
           {rows.map(chatRow)}
         </Box>
@@ -2432,12 +2493,7 @@ export const register: Register = on => {
     const footer =
       list.length > 0 ? (
         <Box flexDirection="column" marginTop={1}>
-          <Text dimColor size="caption">Files: ~/{MD_DIR}/</Text>
-          {isFocused ? (
-            <Text dimColor size="caption">
-              Keys: n new · {isHome ? '' : 'b back · '}u undo · r clear filters · Esc back to chat
-            </Text>
-          ) : null}
+          <Text dimColor size="caption">Saved as Markdown in ~/{MD_DIR}/</Text>
         </Box>
       ) : null
 

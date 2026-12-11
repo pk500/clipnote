@@ -40,10 +40,12 @@ export type Label = { id: string; name: string; icon: string }
 
 /** A chat notes were taken in, by its session id. */
 export type Chat = {
-  /** The chat's first prompt, or a name the person gave it. */
+  /** The chat's name: the one the app shows, one the person gave it here, or its first prompt. */
   title: string
   /** ISO time it was first seen. */
   at: string
+  /** Where the name came from; a name given here is never replaced. */
+  source?: 'app' | 'user' | 'prompt'
 }
 
 /** What the pane is asking a name for: a new label (for a note, or '' for the filter) or a chat. */

@@ -2,6 +2,13 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.4.0 — 2026-12-11
+
+- Chats are listed under the name the app gives them in its sidebar; a name given with Rename stays
+- Cleaner pane: ＋ before the search, a search icon instead of a button, no key badges, line-style symbols in place of most emoji
+- Everything in a row or card lines up: titles and tags are links in the text, the label shows once (in its menu)
+- The mock-up screenshot is gone from the README until a real one replaces it
+
 ## 1.3.0 — 2026-12-11
 
 - **Chats first**: the pane opens on a list of the chats that have notes; click one for its notes, **← All chats** to go back, **📚 All notes** for everything
