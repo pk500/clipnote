@@ -1632,8 +1632,20 @@ export const register: Register = on => {
   // ------------------------------------------------------------------------
   // The pane
   // ------------------------------------------------------------------------
+  // A double-click on a note's text opens it for editing in its card.
+  on('ui.message', async ($, e) => {
+    const data = e.data as { edit?: unknown } | null
+    if (!e.module.endsWith('note-body.tsx') || !data || typeof data.edit !== 'string') return {}
+    const note = (await read($, notes)).find(n => n.id === data.edit)
+    if (note) await composeEdit($, note)
+    return {}
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Input, Select, Markdown } = $.ui.resolve(e)
+    const elements = $.ui.resolve(e)
+    const { Box, Text, Button, Input, Select, Markdown } = elements
+    // The desktop draws a note's text in a region that answers a double-click.
+    const Client = e.surface === 'desktop' && 'Client' in elements ? elements.Client : undefined
     const list = await read($, notes)
     const { value: books = DEFAULT_NOTEBOOKS } = await $.state.get(notebooksRef)
     const { value: storedView } = await $.state.get(viewRef)
@@ -1948,7 +1960,7 @@ export const register: Register = on => {
         ) : (
           <Box flexDirection="column" gap={1}>
             <Text weight="semibold">
-              {composer.mode === 'edit' ? '✏️ Edit note' : composer.text && composer.kind !== 'manual' ? '✍️ Add with comment' : '✍️ New note'}
+              {composer.mode === 'edit' ? 'Edit note' : composer.text && composer.kind !== 'manual' ? 'Add with comment' : 'New note'}
             </Text>
             <Input
               key="composer-title"
@@ -2028,6 +2040,7 @@ export const register: Register = on => {
         note.updatedAt ? 'edited' : undefined,
       ].filter(Boolean).join(' · ')
       const ownTags = note.tags ?? []
+      const isEditing = composer?.mode === 'edit' && composer.id === id
       const badges = [note.color ? COLOR_DOT[note.color] : '', note.remember ? '🧠' : '', note.pinned ? '📌' : ''].join('')
       const border = note.color ? COLOR_THEME[note.color] : note.pinned ? 'warning' : undefined
 
@@ -2048,16 +2061,26 @@ export const register: Register = on => {
             </Box>
             {badges ? <Text size="caption">{badges}</Text> : null}
           </Box>
-          {note.title ? (
+          {isEditing ? <Box marginBottom={1}>{composerCard}</Box> : null}
+          {!isEditing && note.title ? (
             <Markdown
               key={`title-open-${id}`}
               text={`**[${note.title.replace(/[\[\]]/g, '')}](${OPEN_LINK})**`}
               onLinkPress={(_, press) => openNote($, note, press.surface)}
             />
           ) : null}
-          {note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
-          <Markdown key={`body-${id}`} text={long && !open ? clip(body) : body} dimColor={!!note.comment} />
-          {long ? (
+          {isEditing ? null : note.comment ? <Markdown key={`comment-${id}`} text={note.comment} /> : null}
+          {isEditing ? null : Client ? (
+            <Client
+              key={`body-${id}`}
+              module="./note-body.tsx"
+              props={{ id, text: long && !open ? clip(body) : body, isDim: !!note.comment }}
+              width="100%"
+            />
+          ) : (
+            <Markdown key={`body-${id}`} text={long && !open ? clip(body) : body} dimColor={!!note.comment} />
+          )}
+          {long && !isEditing ? (
             <Button
               key={`more-${id}`}
               plain
@@ -2074,12 +2097,13 @@ export const register: Register = on => {
               onLinkPress={link => setView({ tag: decodeURIComponent(link.href.slice(TAG_LINK.length)) })}
             />
           ) : null}
-          <Box flexDirection="row" gap={1} marginTop={1} marginBottom={1} flexWrap="wrap">
+          {isEditing ? null : (
+          <Box flexDirection="row" gap={1} marginTop={1} marginBottom={1} flexWrap="wrap" alignItems="center">
             <Select
               key={`label-${id}`}
               value={note.status || NO_LABEL}
               options={[
-                { value: NO_LABEL, label: '🏷 Label…' },
+                { value: NO_LABEL, label: 'Label' },
                 ...labels.map(l => ({ value: l.id, label: labelText(l) })),
                 { value: NEW_LABEL, label: '＋ New label…' },
               ]}
@@ -2093,6 +2117,14 @@ export const register: Register = on => {
                 })
               }}
             />
+            <Select
+              key={`move-${id}`}
+              value={notebookOf(note)}
+              options={allBooks.map(b => ({ value: b, label: b }))}
+              onSelect={notebook =>
+                patchNote($, id, n => ({ ...n, notebook })).then(() => $.ui.toast(`Moved to ${notebook}`))
+              }
+            />
             <Button key={`open-${id}`} onPress={press => openNote($, note, press.surface)}>↗ Open</Button>
             <Button
               key={`copy-${id}`}
@@ -2103,92 +2135,69 @@ export const register: Register = on => {
             >
               ⧉ Copy
             </Button>
-            <Button key={`menu-${id}`} plain dimColor={!isMenu} onPress={() => $.state.set(menuRef, isMenu ? '' : id)}>
-              {isMenu ? '✕ Close' : '⋯ More'}
-            </Button>
+            <Select
+              key={`actions-${id}`}
+              value="more"
+              options={[
+                { value: 'more', label: 'More' },
+                { value: 'edit', label: '✎ Edit' },
+                { value: 'pin', label: note.pinned ? 'Unpin' : 'Pin to the top' },
+                { value: 'prompt', label: 'Use in prompt' },
+                { value: 'remember', label: note.remember ? 'Stop remembering' : 'Remember in every chat' },
+                { value: 'title', label: note.title ? 'New title from Claude' : 'Title from Claude' },
+                { value: 'tags', label: 'Tags…' },
+                ...[{ value: 'color:none', label: 'Color · none' }, ...COLORS.map(c => ({ value: `color:${c}`, label: `Color · ${COLOR_DOT[c]} ${c}` }))]
+                  .filter(o => o.value !== `color:${note.color ?? 'none'}`),
+                { value: 'delete', label: 'Delete' },
+              ]}
+              onSelect={async value => {
+                if (value === 'edit') return void composeEdit($, note)
+                if (value === 'pin') return void patchNote($, id, n => ({ ...n, pinned: !n.pinned }))
+                if (value === 'prompt') return void $.prompt.fill({ text: `${quote(plainOf(note))}\n\n`, mode: 'insert' })
+                if (value === 'remember') return void toggleRemember($, note)
+                if (value === 'title') {
+                  $.ui.toast('Claude is writing a title…')
+                  return void autoTitle($, id, true)
+                }
+                if (value === 'tags') return void $.state.set(menuRef, id)
+                if (value === 'delete') return void deleteNotes($, new Set([id]), 'Note deleted')
+                if (value.startsWith('color:')) {
+                  const c = value.slice(6)
+                  return void patchNote($, id, n => {
+                    const next = { ...n }
+                    if (isColor(c)) next.color = c
+                    else delete next.color
+                    return next
+                  })
+                }
+              }}
+            />
           </Box>
+          )}
           {isMenu ? (
-            <Box flexDirection="column" gap={1} marginTop={1} paddingTop={1} borderStyle="single" borderDimColor>
-              <Box flexDirection="row" gap={1} flexWrap="wrap">
-                <Button key={`edit-${id}`} onPress={() => composeEdit($, note)}>✏️ Edit</Button>
-                <Button key={`ask-${id}`} onPress={() => $.prompt.fill({ text: `${quote(plainOf(note))}\n\n`, mode: 'insert' })}>
-                  💬 Use in prompt
-                </Button>
-                <Button key={`pin-${id}`} onPress={() => patchNote($, id, n => ({ ...n, pinned: !n.pinned }))}>
-                  {note.pinned ? '📌 Unpin' : '📌 Pin'}
-                </Button>
-                <Button key={`remember-${id}`} onPress={() => toggleRemember($, note)}>
-                  {note.remember ? '🧠 Stop remembering' : '🧠 Remember in every chat'}
-                </Button>
-                <Button
-                  key={`title-${id}`}
-                  onPress={async () => {
-                    $.ui.toast('Claude is writing a title…')
-                    await autoTitle($, id, true)
-                  }}
-                >
-                  ✨ {note.title ? 'New title' : 'Add title'}
-                </Button>
-                <Button key={`delete-${id}`} onPress={() => deleteNotes($, new Set([id]), 'Note deleted')}>🗑 Delete</Button>
+            <Box flexDirection="column" gap={1} marginBottom={1}>
+              <Box flexDirection="row" gap={1} alignItems="center">
+                <Box flexGrow={1} flexDirection="column">
+                  <Input
+                    key={`tags-${id}`}
+                    placeholder="Add tags, e.g. bug api urgent"
+                    autoFocus
+                    submitLabel="＋"
+                    onSubmit={async value => {
+                      const added = cleanTags(value)
+                      if (added.length === 0) return
+                      await patchNote($, id, n => ({ ...n, tags: [...new Set([...(n.tags ?? []), ...added])] }))
+                      $.ui.toast(`Tagged ${added.map(t => `#${t}`).join(' ')}`)
+                    }}
+                  />
+                </Box>
+                <Button key={`menu-${id}`} plain dimColor onPress={() => $.state.set(menuRef, '')}>Done</Button>
               </Box>
-              <Box flexDirection="row" gap={1} flexWrap="wrap">
-                <Select
-                  key={`move-${id}`}
-                  label="Move to"
-                  value={notebookOf(note)}
-                  options={allBooks.map(b => ({ value: b, label: `📒 ${b}` }))}
-                  onSelect={notebook =>
-                    patchNote($, id, n => ({ ...n, notebook })).then(() => $.ui.toast(`Moved to ${notebook}`))
-                  }
-                />
-                <Select
-                  key={`status-${id}`}
-                  label="Label"
-                  value={note.status || NO_LABEL}
-                  options={[{ value: NO_LABEL, label: '— No label' }, ...labels.map(l => ({ value: l.id, label: labelText(l) }))]}
-                  onSelect={value =>
-                    patchNote($, id, n => {
-                      const next = { ...n }
-                      if (value === NO_LABEL) delete next.status
-                      else next.status = value
-                      return next
-                    })
-                  }
-                />
-                <Select
-                  key={`color-${id}`}
-                  label="Color"
-                  value={note.color ?? 'none'}
-                  options={[{ value: 'none', label: '⚪ none' }, ...COLORS.map(c => ({ value: c, label: `${COLOR_DOT[c]} ${c}` }))]}
-                  onSelect={value =>
-                    patchNote($, id, n => {
-                      const next = { ...n }
-                      if (isColor(value)) next.color = value
-                      else delete next.color
-                      return next
-                    })
-                  }
-                />
-              </Box>
-              <Input
-                key={`tags-${id}`}
-                label="Add tags"
-                placeholder="e.g. bug api urgent"
-                submitLabel="add"
-                onSubmit={async value => {
-                  const added = cleanTags(value)
-                  if (added.length === 0) return
-                  await patchNote($, id, n => ({ ...n, tags: [...new Set([...(n.tags ?? []), ...added])] }))
-                  $.ui.toast(`Tagged ${added.map(t => `#${t}`).join(' ')}`)
-                }}
-              />
               {ownTags.length > 0 ? (
                 <Box flexDirection="row" gap={1} flexWrap="wrap">
                   {ownTags.map(t => (
                     <Button
                       key={`untag-${id}-${t}`}
-                      plain
-                      dimColor
                       onPress={() => patchNote($, id, n => ({ ...n, tags: (n.tags ?? []).filter(x => x !== t) }))}
                     >
                       #{t} ✕
@@ -2304,7 +2313,8 @@ export const register: Register = on => {
           'The chips under the search: **🏷 Label** (also pinned, remembered, colors) · **📒 Notebook** · **↕ order / 🗓 group** · **⋯ More**',
           'Tags: write `#tags` in a note, or **⋯ More → Add tags**; click a **#tag** to see every note with it',
           'Notebooks: Inbox, Work, Ideas, Learning, or your own (**＋ New notebook…**)',
-          '**⋯ More** on a card: edit, 📌 pin, color, move, ✨ new title, delete (**Undo** brings it back)',
+          'On a card: **Label**, **Notebook**, **↗ Open**, **⧉ Copy**, and **More** (edit, pin, use in prompt, remember, title, tags, color, delete; **Undo** brings a note back)',
+          '**Double-click** a note’s text to edit it right in its card',
         ])}
         {feature('f-claude', '✨ Claude helps', [
           'Long notes get a short title written by Claude',
@@ -2507,7 +2517,7 @@ export const register: Register = on => {
         {confirmBar}
         {askCard}
         {namingCard}
-        {composerCard}
+        {composer?.mode === 'edit' ? null : composerCard}
         {guide}
         {chatHeading}
         {chatList}

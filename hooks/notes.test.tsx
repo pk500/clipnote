@@ -1,5 +1,6 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
+import NoteBody from './note-body'
 
 const MENU = { plugin: 'clipnote', component: 'ContextMenu' } as const
 const PANE = {
@@ -105,8 +106,13 @@ const engine = (on: On, stored?: Record<string, unknown>) => {
 
 type Found = { text: string; key: string | undefined }
 type Mounted = { findAll: (q: { type?: string; key?: string }) => Promise<Found[]> }
+// A note's text on the desktop is drawn by a surface module (double-click to edit); its props carry the text.
 const shownText = async (ui: Mounted) =>
-  [...(await ui.findAll({ type: 'Text' })), ...(await ui.findAll({ type: 'Markdown' }))].map(t => t.text).join('\n')
+  [
+    ...(await ui.findAll({ type: 'Text' })).map(t => t.text),
+    ...(await ui.findAll({ type: 'Markdown' })).map(t => t.text),
+    ...(await ui.findAll({ type: 'Client' })).map((c: any) => String(c.props?.props?.text ?? '')),
+  ].join('\n')
 const keys = async (ui: Mounted) => (await ui.findAll({ type: 'Button' })).map(b => b.key ?? '')
 const idOf = async (ui: Mounted, prefix: string) =>
   (await keys(ui)).find(k => k.startsWith(prefix))?.slice(prefix.length) ?? ''
@@ -153,8 +159,7 @@ test('right-click → Add to notes makes a card; Delete has Undo; status counts'
 
   const pane = await openPane($)
   const id = await idOf(pane, 'open-')
-  await pane.press({ key: `menu-${id}` })
-  await pane.press({ key: `delete-${id}` })
+  await pane.select({ key: `actions-${id}`, value: 'delete' })
   expect(await shownText(pane)).toContain('Note deleted')
   await pane.press({ key: 'undo' })
   expect(await shownText(pane)).toContain('remember this')
@@ -258,11 +263,10 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   expect(await shownText(pane)).not.toContain('alpha idea')
   await pane.press({ key: 'clear-filters' })
 
-  await pane.press({ key: `menu-${alpha}` })
-  await pane.press({ key: `pin-${alpha}` })
+  await pane.select({ key: `actions-${alpha}`, value: 'pin' })
   expect(await shownText(pane)).toContain('PINNED · 1')
 
-  await pane.select({ key: `color-${alpha}`, value: 'red' })
+  await pane.select({ key: `actions-${alpha}`, value: 'color:red' })
   await pane.select({ key: 'label-filter', value: 'color:red' })
   expect(await shownText(pane)).toContain('alpha idea')
   expect(await shownText(pane)).not.toContain('beta idea')
@@ -271,14 +275,13 @@ test('search, pin, color, project filter, edit, move and Use in prompt', async (
   await pane.select({ key: `move-${alpha}`, value: 'Work' })
   expect(await shownText(pane)).toContain('Work · shop')
 
-  await pane.press({ key: `edit-${alpha}` })
+  await pane.select({ key: `actions-${alpha}`, value: 'edit' })
   await pane.input({ key: 'composer-text', text: 'alpha idea, refined', kind: 'change' })
   await pane.press({ key: 'composer-save' })
   expect(await shownText(pane)).toContain('alpha idea, refined')
 
   filled.length = 0
-  await pane.press({ key: `menu-${beta}` })
-  await pane.press({ key: `ask-${beta}` })
+  await pane.select({ key: `actions-${beta}`, value: 'prompt' })
   expect(filled).toEqual(['> beta idea\n\n'])
   await pane.unmount()
 
@@ -319,8 +322,7 @@ test('Remember in every chat: tells this chat and adds the note to new chats\' p
   engine(on, { notes: [{ id: 'r', text: 'Always answer in Hinglish', at: '2026-12-07T10:00:00.000Z' }] })
   await start($)
   const pane = await openPane($)
-  await pane.press({ key: 'menu-r' })
-  await pane.press({ key: 'remember-r' })
+  await pane.select({ key: 'actions-r', value: 'remember' })
   expect(appended.at(-1)).toContain('Always answer in Hinglish')
   expect(status).toBe('📝 1 note · 🧠 1')
   await pane.unmount()
@@ -391,8 +393,7 @@ test('export writes one Markdown file per note with front matter; backup and res
 
   const pane = await openPane($)
   const id = await idOf(pane, 'open-')
-  await pane.press({ key: `menu-${id}` })
-  await pane.press({ key: `delete-${id}` })
+  await pane.select({ key: `actions-${id}`, value: 'delete' })
   await pane.press({ key: 'undo-dismiss' })
   expect(await shownText(pane)).not.toContain('export me')
   await pane.unmount()
@@ -595,7 +596,7 @@ test('labels: built-in and new ones, from the card, /note +label and Claude; fil
   expect(grouped).toContain('🚀 Shipped · 1')
 
   // Tags from ⋯ More, and taking one off again.
-  await pane.press({ key: `menu-${darkId}` })
+  await pane.select({ key: `actions-${darkId}`, value: 'tags' })
   await pane.input({ key: `tags-${darkId}`, text: '#UI, design', kind: 'submit' })
   expect(await shownText(pane)).toContain('[#ui](clipnote://tag/ui)')
   await pane.press({ key: `untag-${darkId}-ui` })
@@ -661,4 +662,30 @@ test('chats are named as the app names them, unless renamed here', async ($, on)
   expect(home).toContain('My own name')
   expect(home).not.toContain('App name')
   await pane.unmount()
+})
+
+test('a double-click on a note\'s text asks to edit it; a single click does not', async ($, on) => {
+  engine(on, { notes: [{ id: 'd1', text: 'double me', at: '2026-12-07T10:00:00.000Z' }] })
+  await start($)
+  const pane = await openPane($)
+  const region = (await pane.findAll({ type: 'Client' })).find((c: any) => c.key === 'body-d1')
+  expect(String((region as any)?.props?.module)).toContain('note-body.tsx')
+  await pane.unmount()
+
+  // The surface module itself, with a stand-in surface.
+  const posted: unknown[] = []
+  let pointer: (e: { type: string; button?: string; x: number; y: number }) => void = () => {}
+  let state: { lastUp: number } | undefined
+  const surface = {
+    elements: { Markdown: (p: unknown) => p },
+    get state() { return state },
+    setState: (next: { lastUp: number }) => { state = next },
+    onPointer: (fn: typeof pointer) => { pointer = fn; return () => {} },
+    post: (data: unknown) => { posted.push(data) },
+  }
+  NoteBody({ id: 'd1', text: 'double me', isDim: false }, surface as never)
+  pointer({ type: 'up', button: 'left', x: 1, y: 0 })
+  expect(posted).toEqual([])
+  pointer({ type: 'up', button: 'left', x: 1, y: 0 })
+  expect(posted).toEqual([{ edit: 'd1' }])
 })

@@ -2,6 +2,12 @@
 
 All notable changes to this mod are listed here. Versions follow [Semantic Versioning](https://semver.org/).
 
+## 1.5.0 — 2026-12-11
+
+- **Double-click** a note's text to edit it right in its card (desktop app)
+- Card actions in one tidy row: Label, Notebook, Open, Copy, and a **More** menu (edit, pin, use in prompt, remember, title, tags, color, delete) in place of the panel of buttons
+- Tags are added and removed in a small row that opens from More → Tags…
+
 ## 1.4.0 — 2026-12-11
 
 - Chats are listed under the name the app gives them in its sidebar; a name given with Rename stays

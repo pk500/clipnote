@@ -73,7 +73,8 @@ On text that isn't in a note, **📎 Show this chat's notes** opens the pane on 
 - **Search** across titles, comments, text, labels, tags and project names.
 - **Filters**: label (also pinned, remembered, no label, and color), notebook and tag. **✕ Clear filters** (`r`) clears them.
 - **Click a note's title or its top line** to open the chat it came from.
-- **On each card**: **🏷 Label…**, **↗ Open**, **⧉ Copy**, and **⋯ More**, which holds Edit, Use in prompt, Pin, Remember in every chat, ✨ title, Delete, Move to notebook, Label, Color and Add tags.
+- **On each card**: **Label**, **Notebook** (moves it), **↗ Open**, **⧉ Copy**, and **More**: Edit, Pin, Use in prompt, Remember in every chat, a title from Claude, Tags, Color and Delete.
+- **Double-click a note's text** to edit it right in its card (desktop app).
 - **↗ Open** scrolls this chat back to the message a note came from. For a note from another chat, it opens that chat in the desktop app, or resumes it in the terminal.
 - **Undo** appears after a delete, including Delete all.
 - **⋯ More** holds ✨ Summarize, 🔎 Ask, the guide, Open notes folder, Export, Back up, Restore, Sync and Delete (which asks first).
